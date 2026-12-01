@@ -1,0 +1,410 @@
+from typing import Literal
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
+
+from app.auth import create_admin_token, require_admin, require_admin_flexible, verify_admin_credentials
+from app.config import Settings, get_settings
+from app.database import get_db
+from app.models import Order, Product, ShopSetting, utc_now
+from app.schemas import (
+    AdminLoginRequest,
+    AdminLoginResponse,
+    FormEntryOut,
+    OrderAdminOut,
+    OrderStatusUpdate,
+    ProductCreate,
+    ProductOut,
+    ProductUpdate,
+    PushConfigSchema,
+    PushTestResponse,
+    ShopSettingsAdminOut,
+    ShopSettingsUpdate,
+)
+from app.services.notify_service import (
+    EffectivePushConfig,
+    resolve_push_config,
+    send_wechat_notification,
+)
+from app.services.queue_service import ACTIVE_QUEUE_STATUSES, calculate_order_queue_info
+from app.services.shop_service import desensitize_order_entries, get_or_create_shop_setting
+from app.services.storage_service import (
+    remove_file_quietly,
+    safe_resolve_media_path,
+    save_validated_image,
+)
+
+router = APIRouter(prefix="/api/admin", tags=["admin"])
+
+
+def _qr_url(filename: str) -> str | None:
+    return f"/api/media/qrcodes/{filename}" if filename else None
+
+
+def _build_admin_order_out(db: Session, order: Order, setting: ShopSetting) -> OrderAdminOut:
+    queue_info = calculate_order_queue_info(db, order, setting)
+    entries = [FormEntryOut(**item) for item in (order.form_entries or [])]
+    return OrderAdminOut(
+        id=order.id,
+        order_no=order.order_no,
+        query_token=order.query_token,
+        product_id=order.product_id,
+        product_name_snapshot=order.product_name_snapshot,
+        quantity=order.quantity,
+        unit_price_cents_snapshot=order.unit_price_cents_snapshot,
+        total_price_cents=order.total_price_cents,
+        estimated_minutes_snapshot=order.estimated_minutes_snapshot,
+        payment_method=order.payment_method,
+        trade_no=order.trade_no,
+        screenshot_url=f"/api/admin/screenshots/{order.screenshot_filename}",
+        form_entries=entries,
+        contact_info=order.contact_info,
+        customer_remark=order.customer_remark,
+        status=order.status,
+        admin_remark=order.admin_remark,
+        desensitized_at=order.desensitized_at,
+        client_ip=order.client_ip,
+        created_at=order.created_at,
+        started_at=order.started_at,
+        completed_at=order.completed_at,
+        queue=queue_info,
+    )
+
+
+def _build_settings_out(setting: ShopSetting, env_settings: Settings) -> ShopSettingsAdminOut:
+    eff = resolve_push_config(setting, env_settings)
+    return ShopSettingsAdminOut(
+        shop_name=setting.shop_name,
+        announcement=setting.announcement,
+        is_open=setting.is_open,
+        business_hours_text=setting.business_hours_text,
+        default_minutes_per_order=setting.default_minutes_per_order,
+        buffer_minutes=setting.buffer_minutes,
+        alipay_qr_url=_qr_url(setting.alipay_qr_filename),
+        wechat_pay_qr_url=_qr_url(setting.wechat_pay_qr_filename),
+        cs_wechat_qr_url=_qr_url(setting.cs_wechat_qr_filename),
+        cs_wechat_id=setting.cs_wechat_id,
+        auto_desensitize_hours=setting.auto_desensitize_hours,
+        push_provider=eff.provider if eff.provider in ("none", "wxpusher", "serverchan", "wecom") else "none",
+        push_config=PushConfigSchema(
+            wxpusher_app_token=eff.wxpusher_app_token,
+            wxpusher_uid=eff.wxpusher_uid,
+            serverchan_sendkey=eff.serverchan_sendkey,
+            wecom_webhook_url=eff.wecom_webhook_url,
+            admin_base_url=eff.admin_base_url,
+        ),
+    )
+
+
+@router.post("/login", response_model=AdminLoginResponse)
+def admin_login(body: AdminLoginRequest, settings: Settings = Depends(get_settings)):
+    if not verify_admin_credentials(body.username, body.password, settings):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号或密码错误")
+    token = create_admin_token(body.username.strip(), settings)
+    return AdminLoginResponse(
+        access_token=token,
+        expires_in_hours=settings.JWT_EXPIRE_HOURS,
+        username=body.username.strip(),
+    )
+
+
+@router.get("/orders", response_model=list[OrderAdminOut])
+def list_admin_orders(
+    status_filter: str = Query(default="active"),
+    q: str = Query(default=""),
+    _admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    stmt = select(Order)
+    if status_filter == "active":
+        stmt = stmt.where(Order.status.in_(ACTIVE_QUEUE_STATUSES))
+    elif status_filter != "all":
+        stmt = stmt.where(Order.status == status_filter)
+
+    keyword = q.strip()
+    if keyword:
+        pattern = f"%{keyword}%"
+        stmt = stmt.where(
+            or_(
+                Order.order_no.ilike(pattern),
+                Order.trade_no.ilike(pattern),
+                Order.product_name_snapshot.ilike(pattern),
+                Order.contact_info.ilike(pattern),
+            )
+        )
+
+    if status_filter in ("active", "pending_verify", "queued", "processing"):
+        stmt = stmt.order_by(Order.created_at.asc(), Order.id.asc())
+    else:
+        stmt = stmt.order_by(Order.created_at.desc(), Order.id.desc())
+
+    orders = db.scalars(stmt.limit(300)).all()
+    setting = get_or_create_shop_setting(db)
+    return [_build_admin_order_out(db, order, setting) for order in orders]
+
+
+@router.patch("/orders/{order_id}/status", response_model=OrderAdminOut)
+def update_order_status(
+    order_id: int,
+    body: OrderStatusUpdate,
+    _admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    order = db.get(Order, order_id)
+    if order is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="订单不存在")
+
+    prev_status = order.status
+    next_status = body.status
+
+    # Restore finite product stock if order transitions to rejected
+    if prev_status != "rejected" and next_status == "rejected" and order.product_id is not None:
+        product = db.get(Product, order.product_id)
+        if product is not None and product.stock >= 0:
+            product.stock += order.quantity
+    elif prev_status == "rejected" and next_status != "rejected" and order.product_id is not None:
+        product = db.get(Product, order.product_id)
+        if product is not None and product.stock >= 0:
+            if product.stock < order.quantity:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="商品库存不足，无法恢复该订单")
+            product.stock -= order.quantity
+
+    order.status = next_status
+    order.admin_remark = body.admin_remark.strip()
+
+    now = utc_now()
+    if next_status == "processing" and order.started_at is None:
+        order.started_at = now
+    if next_status == "completed":
+        if order.started_at is None:
+            order.started_at = now
+        order.completed_at = now
+    elif prev_status == "completed" and next_status != "completed":
+        order.completed_at = None
+
+    db.commit()
+    db.refresh(order)
+    setting = get_or_create_shop_setting(db)
+    return _build_admin_order_out(db, order, setting)
+
+
+@router.post("/orders/{order_id}/desensitize", response_model=OrderAdminOut)
+def desensitize_order(
+    order_id: int,
+    _admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    order = db.get(Order, order_id)
+    if order is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="订单不存在")
+    desensitize_order_entries(order)
+    db.commit()
+    db.refresh(order)
+    setting = get_or_create_shop_setting(db)
+    return _build_admin_order_out(db, order, setting)
+
+
+@router.get("/screenshots/{filename}")
+def get_admin_screenshot(
+    filename: str,
+    _admin: str = Depends(require_admin_flexible),
+    settings: Settings = Depends(get_settings),
+):
+    file_path = safe_resolve_media_path(settings.screenshots_dir, filename)
+    return FileResponse(file_path)
+
+
+@router.get("/products", response_model=list[ProductOut])
+def list_admin_products(_admin: str = Depends(require_admin), db: Session = Depends(get_db)):
+    return db.scalars(select(Product).order_by(Product.sort_order.asc(), Product.id.asc())).all()
+
+
+@router.post("/products", response_model=ProductOut, status_code=status.HTTP_201_CREATED)
+def create_product(
+    body: ProductCreate,
+    _admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    product = Product(
+        name=body.name.strip(),
+        category=body.category.strip(),
+        badge=body.badge.strip(),
+        description=body.description.strip(),
+        price_cents=body.price_cents,
+        stock=body.stock,
+        estimated_minutes=body.estimated_minutes,
+        form_fields=[f.model_dump() for f in body.form_fields],
+        is_active=body.is_active,
+        sort_order=body.sort_order,
+    )
+    db.add(product)
+    db.commit()
+    db.refresh(product)
+    return product
+
+
+@router.put("/products/{product_id}", response_model=ProductOut)
+def update_product(
+    product_id: int,
+    body: ProductUpdate,
+    _admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    product = db.get(Product, product_id)
+    if product is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="商品不存在")
+
+    updates = body.model_dump(exclude_unset=True)
+    if "form_fields" in updates and updates["form_fields"] is not None:
+        updates["form_fields"] = [
+            f.model_dump() if hasattr(f, "model_dump") else f for f in updates["form_fields"]
+        ]
+    for field_name, val in updates.items():
+        if isinstance(val, str):
+            val = val.strip()
+        setattr(product, field_name, val)
+
+    db.commit()
+    db.refresh(product)
+    return product
+
+
+@router.delete("/products/{product_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_product(
+    product_id: int,
+    _admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    product = db.get(Product, product_id)
+    if product is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="商品不存在")
+    db.delete(product)
+    db.commit()
+
+
+@router.get("/settings", response_model=ShopSettingsAdminOut)
+def get_admin_settings(
+    _admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+    env_settings: Settings = Depends(get_settings),
+):
+    setting = get_or_create_shop_setting(db)
+    return _build_settings_out(setting, env_settings)
+
+
+@router.put("/settings", response_model=ShopSettingsAdminOut)
+def update_admin_settings(
+    body: ShopSettingsUpdate,
+    _admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+    env_settings: Settings = Depends(get_settings),
+):
+    setting = get_or_create_shop_setting(db)
+    setting.shop_name = body.shop_name
+    setting.announcement = body.announcement
+    setting.is_open = body.is_open
+    setting.business_hours_text = body.business_hours_text
+    setting.default_minutes_per_order = body.default_minutes_per_order
+    setting.buffer_minutes = body.buffer_minutes
+    setting.cs_wechat_id = body.cs_wechat_id
+    setting.auto_desensitize_hours = body.auto_desensitize_hours
+    setting.push_provider = body.push_provider
+    setting.push_config = body.push_config.model_dump()
+    db.commit()
+    db.refresh(setting)
+    return _build_settings_out(setting, env_settings)
+
+
+@router.post("/settings/qrcode", response_model=ShopSettingsAdminOut)
+async def upload_qrcode(
+    qr_type: Literal["alipay", "wechat_pay", "cs_wechat"] = Form(...),
+    file: UploadFile = File(...),
+    _admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+    env_settings: Settings = Depends(get_settings),
+):
+    max_bytes = env_settings.MAX_UPLOAD_MB * 1024 * 1024
+    new_filename = await save_validated_image(
+        upload=file,
+        target_dir=env_settings.qrcodes_dir,
+        max_bytes=max_bytes,
+        max_dimension=1200,
+    )
+
+    setting = get_or_create_shop_setting(db)
+    field_map = {
+        "alipay": "alipay_qr_filename",
+        "wechat_pay": "wechat_pay_qr_filename",
+        "cs_wechat": "cs_wechat_qr_filename",
+    }
+    attr_name = field_map[qr_type]
+    old_filename = getattr(setting, attr_name)
+    setattr(setting, attr_name, new_filename)
+    db.commit()
+    db.refresh(setting)
+
+    if old_filename and old_filename != new_filename:
+        remove_file_quietly(env_settings.qrcodes_dir, old_filename)
+
+    return _build_settings_out(setting, env_settings)
+
+
+@router.delete("/settings/qrcode/{qr_type}", response_model=ShopSettingsAdminOut)
+def delete_qrcode(
+    qr_type: Literal["alipay", "wechat_pay", "cs_wechat"],
+    _admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+    env_settings: Settings = Depends(get_settings),
+):
+    setting = get_or_create_shop_setting(db)
+    field_map = {
+        "alipay": "alipay_qr_filename",
+        "wechat_pay": "wechat_pay_qr_filename",
+        "cs_wechat": "cs_wechat_qr_filename",
+    }
+    attr_name = field_map[qr_type]
+    old_filename = getattr(setting, attr_name)
+    setattr(setting, attr_name, "")
+    db.commit()
+    db.refresh(setting)
+    if old_filename:
+        remove_file_quietly(env_settings.qrcodes_dir, old_filename)
+    return _build_settings_out(setting, env_settings)
+
+
+class PushTestRequest(BaseModel):
+    push_provider: Literal["none", "wxpusher", "serverchan", "wecom"] | None = None
+    push_config: PushConfigSchema | None = None
+
+
+@router.post("/settings/test-push", response_model=PushTestResponse)
+async def test_wechat_push(
+    body: PushTestRequest | None = None,
+    _admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+    env_settings: Settings = Depends(get_settings),
+):
+    setting = get_or_create_shop_setting(db)
+    eff = resolve_push_config(setting, env_settings)
+    if body is not None:
+        if body.push_provider is not None:
+            eff.provider = body.push_provider
+        if body.push_config is not None:
+            eff = EffectivePushConfig(
+                provider=eff.provider,
+                wxpusher_app_token=(body.push_config.wxpusher_app_token or eff.wxpusher_app_token).strip(),
+                wxpusher_uid=(body.push_config.wxpusher_uid or eff.wxpusher_uid).strip(),
+                serverchan_sendkey=(body.push_config.serverchan_sendkey or eff.serverchan_sendkey).strip(),
+                wecom_webhook_url=(body.push_config.wecom_webhook_url or eff.wecom_webhook_url).strip(),
+                admin_base_url=(body.push_config.admin_base_url or eff.admin_base_url).strip(),
+            )
+
+    ok, msg = await send_wechat_notification(
+        config=eff,
+        title="AI充值卡网 · 微信推送测试消息",
+        markdown_body="- **状态**：连接正常\n- **说明**：当客户付款并提交订单表单时，您将第一时间收到类似通知。",
+        summary="微信推送通道测试成功",
+    )
+    return PushTestResponse(success=ok, provider=eff.provider, message=msg)

@@ -1,0 +1,13 @@
+services:
+  ai-recharge-shop:
+    build: .
+    container_name: ai-recharge-shop
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - ./backend/.env
+    environment:
+      - DATA_DIR=/app/data
+    volumes:
+      - ./data:/app/data
