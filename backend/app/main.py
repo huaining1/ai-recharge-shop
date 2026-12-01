@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from app import database
 from app.config import PROJECT_ROOT, get_settings
 from app.database import Base
-from app.routers import admin, public
+from app.routers import admin, agent, public
 from app.services.shop_service import (
     desensitize_expired_orders,
     get_or_create_shop_setting,
@@ -45,6 +45,7 @@ def create_app(seed_demo: bool = True) -> FastAPI:
         )
 
     app.include_router(public.router)
+    app.include_router(agent.router)
     app.include_router(admin.router)
 
     # Serve compiled Vue frontend in production/single-container mode when dist exists

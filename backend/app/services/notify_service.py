@@ -108,20 +108,27 @@ async def notify_new_order_async(
     trade_no: str,
     ahead_count: int,
     contact_info: str,
+    agent_label: str = "",
+    cost_yuan: float | None = None,
 ) -> None:
     """Background task wrapper so push failures never break order submission."""
     if config.provider in ("", "none"):
         return
 
     pay_label = "支付宝" if payment_method == "alipay" else "微信支付"
-    title = f"新订单提醒：{product_name} x{quantity}（¥{total_price_yuan:.2f}）"
+    source_prefix = f"[{agent_label}] " if agent_label else ""
+    title = f"新订单提醒：{source_prefix}{product_name} x{quantity}（¥{total_price_yuan:.2f}）"
     lines = [
         f"- **订单号**：`{order_no}`",
         f"- **商品**：{product_name} x {quantity}",
-        f"- **金额**：¥{total_price_yuan:.2f}（{pay_label}）",
+        f"- **客户实付**：¥{total_price_yuan:.2f}（{pay_label}）",
         f"- **转账单号**：`{trade_no}`",
         f"- **当前排位**：前方还有 **{ahead_count}** 单待处理",
     ]
+    if agent_label:
+        # 代理分站订单额外提示代理来源与总站结算成本
+        cost_note = f"（总站结算成本 ¥{cost_yuan:.2f}）" if cost_yuan is not None else ""
+        lines.insert(1, f"- **订单来源**：代理分站【{agent_label}】{cost_note}")
     if contact_info:
         lines.append(f"- **联系方式**：{contact_info}")
     if config.admin_base_url:

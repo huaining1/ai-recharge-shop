@@ -21,6 +21,13 @@
               商品管理
             </router-link>
             <router-link
+              to="/admin/agents"
+              class="rounded-lg px-3 py-1.5 text-sm font-medium transition"
+              active-class="bg-indigo-50 text-indigo-700"
+            >
+              代理管理
+            </router-link>
+            <router-link
               to="/admin/settings"
               class="rounded-lg px-3 py-1.5 text-sm font-medium transition"
               active-class="bg-indigo-50 text-indigo-700"

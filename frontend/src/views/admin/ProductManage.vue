@@ -116,7 +116,7 @@
               <input v-model="form.category" type="text" class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" />
             </div>
             <div>
-              <label class="mb-1 block text-xs font-medium text-slate-600">售价（元） *</label>
+              <label class="mb-1 block text-xs font-medium text-slate-600">售价 / 代理成本价（元） *</label>
               <input v-model.number="form.priceYuan" type="number" step="0.01" min="0.01" required class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" />
             </div>
             <div>

@@ -32,7 +32,7 @@
 
         <div class="flex items-center gap-2">
           <router-link
-            to="/track"
+            :to="trackPath"
             class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 sm:text-sm"
           >
             <Search class="h-4 w-4 text-indigo-600" />
@@ -114,6 +114,14 @@
         </button>
       </section>
 
+      <!-- 代理分站额度不足提示 -->
+      <section
+        v-if="agentSlug && overview && !overview.can_accept_orders"
+        class="mt-4 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800"
+      >
+        提示：当前分站可用发货额度暂不足，建议先点击右上角「客服微信」联系店主后再付款下单。
+      </section>
+
       <!-- Recent Orders Quick Banner -->
       <section
         v-if="recentOrders.length > 0"
@@ -128,7 +136,7 @@
             <router-link
               v-for="ord in recentOrders.slice(0, 3)"
               :key="ord.order_no"
-              :to="{ path: '/track', query: { order_no: ord.order_no, token: ord.query_token } }"
+              :to="{ path: trackPath, query: { order_no: ord.order_no, token: ord.query_token } }"
               class="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-xs font-medium text-indigo-700 shadow-sm ring-1 ring-indigo-200 hover:bg-indigo-600 hover:text-white"
             >
               <span>{{ ord.product_name }}</span>
@@ -230,17 +238,17 @@
 
                 <button
                   type="button"
-                  :disabled="product.stock === 0"
+                  :disabled="product.stock === 0 || !product.can_order"
                   class="inline-flex items-center gap-1 rounded-xl px-4 py-2 text-sm font-semibold transition"
                   :class="
-                    product.stock === 0
+                    product.stock === 0 || !product.can_order
                       ? 'cursor-not-allowed bg-slate-100 text-slate-400'
                       : 'bg-indigo-600 text-white shadow-sm hover:bg-indigo-700'
                   "
                   @click="goCheckout(product.id)"
                 >
-                  <span>{{ product.stock === 0 ? "已售罄" : "立即购买" }}</span>
-                  <ChevronRight v-if="product.stock !== 0" class="h-4 w-4" />
+                  <span>{{ product.stock === 0 ? "已售罄" : !product.can_order ? "额度不足" : "立即购买" }}</span>
+                  <ChevronRight v-if="product.stock !== 0 && product.can_order" class="h-4 w-4" />
                 </button>
               </div>
             </div>
@@ -250,10 +258,14 @@
 
       <footer class="mt-12 flex flex-col items-center justify-between gap-2 border-t border-slate-200 pt-6 text-xs text-slate-400 sm:flex-row">
         <span>付款后请务必提交付款截图与转账单号以进入处理队列</span>
-        <div class="flex items-center gap-4">
+        <div class="flex flex-wrap items-center gap-4">
           <button type="button" class="hover:text-slate-600" @click="csModalOpen = true">添加微信客服</button>
-          <router-link to="/track" class="hover:text-slate-600">订单进度查询</router-link>
-          <router-link to="/admin" class="hover:text-slate-600">商家管理后台</router-link>
+          <router-link :to="trackPath" class="hover:text-slate-600">订单进度查询</router-link>
+          <template v-if="!agentSlug">
+            <router-link to="/agent/register" class="hover:text-indigo-600">申请成为代理</router-link>
+            <router-link to="/agent/login" class="hover:text-indigo-600">代理工作台</router-link>
+            <router-link to="/admin" class="hover:text-slate-600">总站管理后台</router-link>
+          </template>
         </div>
       </footer>
     </main>
@@ -268,8 +280,8 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from "vue";
-import { useRouter } from "vue-router";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import {
   ChevronRight,
   Clock,
@@ -282,6 +294,7 @@ import { apiClient, extractErrorMessage } from "../api/client";
 import CustomerServiceModal from "../components/CustomerServiceModal.vue";
 import { getRecentOrders } from "../utils/orderStorage";
 
+const route = useRoute();
 const router = useRouter();
 const loading = ref(true);
 const loadError = ref("");
@@ -292,6 +305,10 @@ const keyword = ref("");
 const csModalOpen = ref(false);
 const recentOrders = ref([]);
 let refreshTimer = null;
+
+// 若当前处于 /s/:slug 代理分站路由，则请求分站专属概况与定价接口
+const agentSlug = computed(() => String(route.params.slug || "").trim().toLowerCase());
+const trackPath = computed(() => (agentSlug.value ? `/s/${agentSlug.value}/track` : "/track"));
 
 const categories = computed(() => {
   const set = new Set(products.value.map((p) => p.category).filter(Boolean));
@@ -312,27 +329,38 @@ const filteredProducts = computed(() => {
 });
 
 function goCheckout(productId) {
-  router.push(`/checkout/${productId}`);
+  if (agentSlug.value) {
+    router.push(`/s/${agentSlug.value}/checkout/${productId}`);
+  } else {
+    router.push(`/checkout/${productId}`);
+  }
 }
 
 async function loadStoreData(silent = false) {
   if (!silent) loading.value = true;
   loadError.value = "";
   try {
+    const overviewUrl = agentSlug.value ? `/s/${agentSlug.value}/overview` : "/shop/overview";
+    const productsUrl = agentSlug.value ? `/s/${agentSlug.value}/products` : "/products";
     const [ovRes, prodRes] = await Promise.all([
-      apiClient.get("/shop/overview"),
-      apiClient.get("/products"),
+      apiClient.get(overviewUrl),
+      apiClient.get(productsUrl),
     ]);
     overview.value = ovRes.data;
     products.value = prodRes.data;
   } catch (err) {
     if (!silent) {
-      loadError.value = extractErrorMessage(err, "加载商品信息失败，请确认后端服务已启动");
+      loadError.value = extractErrorMessage(err, "加载商品信息失败，请确认服务已启动或分站地址有效");
     }
   } finally {
     loading.value = false;
   }
 }
+
+watch(agentSlug, () => {
+  selectedCategory.value = "全部";
+  loadStoreData();
+});
 
 onMounted(async () => {
   recentOrders.value = getRecentOrders();

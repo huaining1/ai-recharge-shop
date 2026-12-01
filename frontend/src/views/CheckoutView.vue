@@ -2,7 +2,7 @@
   <div class="min-h-screen bg-slate-50 pb-16">
     <header class="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
       <div class="mx-auto flex max-w-3xl items-center justify-between px-4 py-3">
-        <router-link to="/" class="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900">
+        <router-link :to="homePath" class="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900">
           <ArrowLeft class="h-4 w-4" />
           <span>返回商品列表</span>
         </router-link>
@@ -23,7 +23,7 @@
 
       <div v-else-if="!product" class="rounded-2xl bg-white p-10 text-center shadow-sm">
         <p class="text-sm text-slate-500">该商品不存在或已下架</p>
-        <router-link to="/" class="mt-4 inline-block rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white">
+        <router-link :to="homePath" class="mt-4 inline-block rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white">
           返回首页挑选其他产品
         </router-link>
       </div>
@@ -43,6 +43,14 @@
           class="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs font-medium text-rose-700"
         >
           该商品当前已售罄，暂不支持下单提交，请联系客服或返回首页选购其他产品。
+        </div>
+
+        <!-- 代理分站额度不足拦截提示 -->
+        <div
+          v-else-if="agentSlug && product.can_order === false"
+          class="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs font-medium text-amber-800"
+        >
+          当前分站可用发货额度不足，请先点击右上角「联系客服」确认后再下单。
         </div>
 
         <!-- Product Summary -->
@@ -336,11 +344,19 @@
 
             <button
               type="submit"
-              :disabled="submitting || product.stock === 0"
+              :disabled="submitting || product.stock === 0 || (agentSlug && product.can_order === false)"
               class="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-6 py-3 text-sm font-semibold text-white shadow-md transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60 sm:flex-initial sm:min-w-[220px]"
             >
               <Loader2 v-if="submitting" class="h-4 w-4 animate-spin" />
-              <span>{{ product.stock === 0 ? "商品暂时售罄" : submitting ? "正在提交并分配排队..." : "我已付款，提交并查看排队" }}</span>
+              <span>{{
+                product.stock === 0
+                  ? "商品暂时售罄"
+                  : agentSlug && product.can_order === false
+                    ? "分站额度不足，暂停接单"
+                    : submitting
+                      ? "正在提交并分配排队..."
+                      : "我已付款，提交并查看排队"
+              }}</span>
             </button>
           </div>
         </section>
@@ -376,6 +392,11 @@ import { saveRecentOrder } from "../utils/orderStorage";
 
 const route = useRoute();
 const router = useRouter();
+
+// 支持直营前台与 /s/:slug 代理分站结账
+const agentSlug = computed(() => String(route.params.slug || "").trim().toLowerCase());
+const homePath = computed(() => (agentSlug.value ? `/s/${agentSlug.value}` : "/"));
+const trackPath = computed(() => (agentSlug.value ? `/s/${agentSlug.value}/track` : "/track"));
 
 const loading = ref(true);
 const overview = ref(null);
@@ -482,6 +503,9 @@ async function submitOrder() {
     formData.append("form_data_json", JSON.stringify({ ...formValues }));
     formData.append("contact_info", contactInfo.value.trim());
     formData.append("customer_remark", customerRemark.value.trim());
+    if (agentSlug.value) {
+      formData.append("agent_slug", agentSlug.value);
+    }
     formData.append("screenshot", screenshotFile.value);
 
     const { data } = await apiClient.post("/orders", formData, {
@@ -497,7 +521,7 @@ async function submitOrder() {
     });
 
     router.push({
-      path: "/track",
+      path: trackPath.value,
       query: { order_no: data.order_no, token: data.query_token },
     });
   } catch (err) {
@@ -510,9 +534,11 @@ async function submitOrder() {
 onMounted(async () => {
   window.addEventListener("paste", handlePasteScreenshot);
   try {
+    const overviewUrl = agentSlug.value ? `/s/${agentSlug.value}/overview` : "/shop/overview";
+    const productsUrl = agentSlug.value ? `/s/${agentSlug.value}/products` : "/products";
     const [ovRes, prodRes] = await Promise.all([
-      apiClient.get("/shop/overview"),
-      apiClient.get("/products"),
+      apiClient.get(overviewUrl),
+      apiClient.get(productsUrl),
     ]);
     overview.value = ovRes.data;
     const id = Number(route.params.id);

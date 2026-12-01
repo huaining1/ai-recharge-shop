@@ -2,7 +2,7 @@
   <div class="min-h-screen bg-slate-50 pb-16">
     <header class="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
       <div class="mx-auto flex max-w-4xl items-center justify-between px-4 py-3">
-        <router-link to="/" class="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900">
+        <router-link :to="homePath" class="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900">
           <ArrowLeft class="h-4 w-4" />
           <span>继续选购</span>
         </router-link>
@@ -297,6 +297,11 @@ import { copyText, formatLocalTime, getRecentOrders } from "../utils/orderStorag
 const route = useRoute();
 const router = useRouter();
 
+// 兼容总站 /track 与代理分站 /s/:slug/track
+const agentSlug = computed(() => String(route.params.slug || "").trim().toLowerCase());
+const homePath = computed(() => (agentSlug.value ? `/s/${agentSlug.value}` : "/"));
+const trackPath = computed(() => (agentSlug.value ? `/s/${agentSlug.value}/track` : "/track"));
+
 const loading = ref(false);
 const refreshing = ref(false);
 const errorMsg = ref("");
@@ -387,14 +392,14 @@ function manualLookup() {
     return;
   }
   router.replace({
-    path: "/track",
+    path: trackPath.value,
     query: { order_no: ordNo, credential: cred },
   });
 }
 
 function selectSavedOrder(item) {
   router.replace({
-    path: "/track",
+    path: trackPath.value,
     query: { order_no: item.order_no, token: item.query_token },
   });
 }
@@ -441,7 +446,7 @@ onMounted(() => {
   if (!route.query.order_no && recentOrders.value.length > 0) {
     const latest = recentOrders.value[0];
     router.replace({
-      path: "/track",
+      path: trackPath.value,
       query: { order_no: latest.order_no, token: latest.query_token },
     });
   }

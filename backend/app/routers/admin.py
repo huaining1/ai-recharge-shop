@@ -6,14 +6,33 @@ from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.auth import create_admin_token, require_admin, require_admin_flexible, verify_admin_credentials
+from app.auth import (
+    create_admin_token,
+    hash_password,
+    require_admin,
+    require_admin_flexible,
+    verify_admin_credentials,
+)
 from app.config import Settings, get_settings
 from app.database import get_db
-from app.models import Order, Product, ShopSetting, default_initial_sold_count, utc_now
+from app.models import (
+    Agent,
+    AgentBalanceLog,
+    Order,
+    Product,
+    ShopSetting,
+    default_initial_sold_count,
+    utc_now,
+)
 from app.schemas import (
+    AdminAgentBalanceAdjust,
+    AdminAgentCreate,
+    AdminAgentOut,
+    AdminAgentStatusUpdate,
     AdminLoginRequest,
     AdminLoginResponse,
     AdminOrderStatsOut,
+    AgentBalanceLogOut,
     FormEntryOut,
     OrderAdminOut,
     OrderStatusUpdate,
@@ -24,6 +43,11 @@ from app.schemas import (
     PushTestResponse,
     ShopSettingsAdminOut,
     ShopSettingsUpdate,
+)
+from app.services.agent_service import (
+    add_agent_balance_atomic,
+    adjust_agent_balance_for_order_transition,
+    validate_agent_slug,
 )
 from app.services.notify_service import (
     EffectivePushConfig,
@@ -57,10 +81,16 @@ def _build_admin_order_out(db: Session, order: Order, setting: ShopSetting) -> O
         order_no=order.order_no,
         query_token=order.query_token,
         product_id=order.product_id,
+        agent_id=order.agent_id,
+        agent_name_snapshot=order.agent_name_snapshot,
+        agent_slug_snapshot=order.agent_slug_snapshot,
         product_name_snapshot=order.product_name_snapshot,
         quantity=order.quantity,
         unit_price_cents_snapshot=order.unit_price_cents_snapshot,
         total_price_cents=order.total_price_cents,
+        cost_unit_price_cents_snapshot=order.cost_unit_price_cents_snapshot,
+        cost_total_cents=order.cost_total_cents,
+        profit_cents=order.profit_cents,
         estimated_minutes_snapshot=order.estimated_minutes_snapshot,
         payment_method=order.payment_method,
         trade_no=order.trade_no,
@@ -128,11 +158,22 @@ def get_admin_order_stats(
         datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
     )
     today_orders_rows = db.execute(
-        select(Order.status, Order.total_price_cents).where(Order.created_at >= local_midnight)
+        select(Order.status, Order.total_price_cents, Order.cost_total_cents, Order.agent_id).where(
+            Order.created_at >= local_midnight
+        )
     ).all()
     today_orders = len(today_orders_rows)
-    today_completed = sum(1 for st, _ in today_orders_rows if st == "completed")
-    today_revenue_cents = sum(cents for st, cents in today_orders_rows if st != "rejected")
+    today_completed = sum(1 for st, _, _, _ in today_orders_rows if st == "completed")
+    # 总站营收口径：直营订单按实付金额，代理分站订单按总站供货成本金额
+    today_revenue_cents = sum(
+        (cost if (aid is not None or cost > 0) else total)
+        for st, total, cost, aid in today_orders_rows
+        if st != "rejected"
+    )
+
+    direct_orders = int(db.scalar(select(func.count(Order.id)).where(Order.agent_id.is_(None))) or 0)
+    agent_orders = int(db.scalar(select(func.count(Order.id)).where(Order.agent_id.is_not(None))) or 0)
+    pending_agents = int(db.scalar(select(func.count(Agent.id)).where(Agent.status == "pending")) or 0)
 
     pending_verify = counts.get("pending_verify", 0)
     queued = counts.get("queued", 0)
@@ -151,12 +192,16 @@ def get_admin_order_stats(
         today_orders=today_orders,
         today_completed=today_completed,
         today_revenue_cents=today_revenue_cents,
+        direct_orders=direct_orders,
+        agent_orders=agent_orders,
+        pending_agents=pending_agents,
     )
 
 
 @router.get("/orders", response_model=list[OrderAdminOut])
 def list_admin_orders(
     status_filter: str = Query(default="active"),
+    source: str = Query(default="all"),
     q: str = Query(default=""),
     _admin: str = Depends(require_admin),
     db: Session = Depends(get_db),
@@ -170,6 +215,18 @@ def list_admin_orders(
     elif status_filter != "all":
         stmt = stmt.where(Order.status == status_filter)
 
+    # 按订单来源筛选：all（全部）| direct（总站直营）| agent:<id> 或 agents（所有代理）
+    if source == "direct":
+        stmt = stmt.where(Order.agent_id.is_(None))
+    elif source == "agents":
+        stmt = stmt.where(Order.agent_id.is_not(None))
+    elif source.startswith("agent:"):
+        try:
+            aid = int(source.split(":", 1)[1])
+            stmt = stmt.where(Order.agent_id == aid)
+        except ValueError:
+            pass
+
     keyword = q.strip()
     if keyword:
         pattern = f"%{keyword}%"
@@ -179,6 +236,8 @@ def list_admin_orders(
                 Order.trade_no.ilike(pattern),
                 Order.product_name_snapshot.ilike(pattern),
                 Order.contact_info.ilike(pattern),
+                Order.agent_name_snapshot.ilike(pattern),
+                Order.agent_slug_snapshot.ilike(pattern),
             )
         )
 
@@ -220,6 +279,9 @@ def update_order_status(
                     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="商品库存不足，无法恢复该订单")
                 product.stock -= order.quantity
             product.sold_count = (product.sold_count or 0) + order.quantity
+
+    # 若为代理分站订单，驳回时退还代理余额，恢复时重新扣除成本余额
+    adjust_agent_balance_for_order_transition(db, order, prev_status, next_status)
 
     order.status = next_status
     order.admin_remark = body.admin_remark.strip()
@@ -459,3 +521,158 @@ async def test_wechat_push(
         summary="微信推送通道测试成功",
     )
     return PushTestResponse(success=ok, provider=eff.provider, message=msg)
+
+
+# ==================== 总站代理管理接口 ====================
+
+
+def _build_admin_agent_out(db: Session, agent: Agent) -> AdminAgentOut:
+    """组装总站后台的代理商信息及订单累计统计。"""
+    rows = db.execute(
+        select(Order.status, Order.total_price_cents, Order.cost_total_cents).where(Order.agent_id == agent.id)
+    ).all()
+    total_orders = len(rows)
+    total_sales_cents = sum(sales for st, sales, _ in rows if st != "rejected")
+    total_cost_cents = sum(cost for st, _, cost in rows if st != "rejected")
+    return AdminAgentOut(
+        id=agent.id,
+        username=agent.username,
+        slug=agent.slug,
+        shop_name=agent.shop_name,
+        contact_wechat=agent.contact_wechat,
+        apply_remark=agent.apply_remark,
+        status=agent.status,
+        review_remark=agent.review_remark,
+        balance_cents=agent.balance_cents,
+        total_orders=total_orders,
+        total_sales_cents=total_sales_cents,
+        total_cost_cents=total_cost_cents,
+        created_at=agent.created_at,
+    )
+
+
+@router.get("/agents", response_model=list[AdminAgentOut])
+def list_admin_agents(
+    status_filter: str = Query(default="all"),
+    q: str = Query(default=""),
+    _admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """总站管理员查询代理商列表（支持按状态和关键词筛选）。"""
+    stmt = select(Agent)
+    if status_filter != "all":
+        stmt = stmt.where(Agent.status == status_filter)
+    keyword = q.strip()
+    if keyword:
+        pattern = f"%{keyword}%"
+        stmt = stmt.where(
+            or_(
+                Agent.username.ilike(pattern),
+                Agent.slug.ilike(pattern),
+                Agent.shop_name.ilike(pattern),
+                Agent.contact_wechat.ilike(pattern),
+            )
+        )
+    agents = db.scalars(stmt.order_by(Agent.created_at.desc(), Agent.id.desc())).all()
+    return [_build_admin_agent_out(db, ag) for ag in agents]
+
+
+@router.post("/agents", response_model=AdminAgentOut, status_code=status.HTTP_201_CREATED)
+def create_admin_agent(
+    body: AdminAgentCreate,
+    _admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """总站管理员手动新增代理账号（可直接开通并设置初始预充余额）。"""
+    slug = validate_agent_slug(body.slug)
+    if db.scalar(select(Agent.id).where(Agent.username == body.username)) is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该登录账号已存在")
+    if db.scalar(select(Agent.id).where(Agent.slug == slug)) is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该分站标识已存在")
+
+    agent = Agent(
+        username=body.username,
+        password_hash=hash_password(body.password),
+        slug=slug,
+        shop_name=body.shop_name,
+        contact_wechat=body.contact_wechat,
+        status=body.status,
+        review_remark=body.review_remark,
+        balance_cents=body.initial_balance_cents,
+    )
+    db.add(agent)
+    db.flush()
+
+    if body.initial_balance_cents > 0:
+        db.add(
+            AgentBalanceLog(
+                agent_id=agent.id,
+                change_cents=body.initial_balance_cents,
+                balance_after_cents=body.initial_balance_cents,
+                action_type="topup",
+                remark="总站开通代理初始充值",
+            )
+        )
+
+    db.commit()
+    db.refresh(agent)
+    return _build_admin_agent_out(db, agent)
+
+
+@router.patch("/agents/{agent_id}/status", response_model=AdminAgentOut)
+def update_admin_agent_status(
+    agent_id: int,
+    body: AdminAgentStatusUpdate,
+    _admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """总站管理员审核代理申请、停用或重新启用代理。"""
+    agent = db.get(Agent, agent_id)
+    if agent is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="代理账号不存在")
+    agent.status = body.status
+    agent.review_remark = body.review_remark.strip()
+    db.commit()
+    db.refresh(agent)
+    return _build_admin_agent_out(db, agent)
+
+
+@router.post("/agents/{agent_id}/balance", response_model=AdminAgentOut)
+def adjust_admin_agent_balance(
+    agent_id: int,
+    body: AdminAgentBalanceAdjust,
+    _admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """总站管理员为代理充值预存款或手动调账，并写入资金流水。"""
+    if body.change_cents == 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="变动金额不能为 0")
+
+    agent = add_agent_balance_atomic(
+        db=db,
+        agent_id=agent_id,
+        change_cents=body.change_cents,
+        action_type=body.action_type,
+        remark=body.remark.strip() or ("总站后台加款" if body.change_cents > 0 else "总站后台调账扣款"),
+    )
+    db.commit()
+    db.refresh(agent)
+    return _build_admin_agent_out(db, agent)
+
+
+@router.get("/agents/{agent_id}/balance-logs", response_model=list[AgentBalanceLogOut])
+def list_admin_agent_balance_logs(
+    agent_id: int,
+    _admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """查看指定代理的资金流水明细。"""
+    agent = db.get(Agent, agent_id)
+    if agent is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="代理账号不存在")
+    return db.scalars(
+        select(AgentBalanceLog)
+        .where(AgentBalanceLog.agent_id == agent_id)
+        .order_by(AgentBalanceLog.created_at.desc(), AgentBalanceLog.id.desc())
+        .limit(100)
+    ).all()

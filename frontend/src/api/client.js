@@ -1,6 +1,7 @@
 import axios from "axios";
 
 export const ADMIN_TOKEN_KEY = "ai_shop_admin_token";
+export const AGENT_TOKEN_KEY = "ai_shop_agent_token";
 
 export const apiClient = axios.create({
   baseURL: "/api",
@@ -8,9 +9,13 @@ export const apiClient = axios.create({
 });
 
 apiClient.interceptors.request.use((config) => {
-  const token = localStorage.getItem(ADMIN_TOKEN_KEY);
-  if (token && config.url?.startsWith("/admin")) {
-    config.headers.Authorization = `Bearer ${token}`;
+  // 根据请求路径自动注入总站管理员或代理的 Bearer Token
+  if (config.url?.startsWith("/admin")) {
+    const adminToken = localStorage.getItem(ADMIN_TOKEN_KEY);
+    if (adminToken) config.headers.Authorization = `Bearer ${adminToken}`;
+  } else if (config.url?.startsWith("/agent")) {
+    const agentToken = localStorage.getItem(AGENT_TOKEN_KEY);
+    if (agentToken) config.headers.Authorization = `Bearer ${agentToken}`;
   }
   return config;
 });
@@ -18,10 +23,26 @@ apiClient.interceptors.request.use((config) => {
 apiClient.interceptors.response.use(
   (resp) => resp,
   (error) => {
-    if (error.response?.status === 401 && error.config?.url?.startsWith("/admin") && !error.config?.url?.includes("/admin/login")) {
+    const url = error.config?.url || "";
+    const statusCode = error.response?.status;
+    if (statusCode === 401 && url.startsWith("/admin") && !url.includes("/admin/login")) {
       localStorage.removeItem(ADMIN_TOKEN_KEY);
       if (window.location.pathname.startsWith("/admin") && window.location.pathname !== "/admin/login") {
         window.location.href = "/admin/login";
+      }
+    } else if (
+      statusCode === 401 &&
+      url.startsWith("/agent") &&
+      !url.includes("/agent/login") &&
+      !url.includes("/agent/register")
+    ) {
+      localStorage.removeItem(AGENT_TOKEN_KEY);
+      if (
+        window.location.pathname.startsWith("/agent") &&
+        window.location.pathname !== "/agent/login" &&
+        window.location.pathname !== "/agent/register"
+      ) {
+        window.location.href = "/agent/login";
       }
     }
     return Promise.reject(error);

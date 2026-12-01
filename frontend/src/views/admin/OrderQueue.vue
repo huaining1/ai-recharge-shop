@@ -59,6 +59,15 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
+        <select
+          v-model="sourceFilter"
+          class="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-indigo-500"
+          @change="loadOrders()"
+        >
+          <option value="all">全部来源 ({{ (stats?.direct_orders || 0) + (stats?.agent_orders || 0) }})</option>
+          <option value="direct">总站直营 ({{ stats?.direct_orders || 0 }})</option>
+          <option value="agents">全部代理 ({{ stats?.agent_orders || 0 }})</option>
+        </select>
         <button
           type="button"
           class="rounded-xl px-3 py-1.5 text-xs font-medium transition"
@@ -124,11 +133,25 @@
             >
               {{ ord.payment_method === "alipay" ? "支付宝" : "微信支付" }}
             </span>
+            <span
+              v-if="ord.agent_id"
+              class="rounded-md bg-violet-50 px-2 py-0.5 text-[11px] font-semibold text-violet-700"
+            >
+              代理：{{ ord.agent_name_snapshot }} (/s/{{ ord.agent_slug_snapshot }})
+            </span>
+            <span v-else class="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600">
+              直营订单
+            </span>
           </div>
 
           <div class="flex items-center gap-3 text-xs text-slate-500">
             <span>提交：{{ formatLocalTime(ord.created_at) }}</span>
-            <span class="text-base font-extrabold text-rose-600">¥{{ ord.total_price_yuan.toFixed(2) }}</span>
+            <span v-if="ord.agent_id" class="text-xs font-semibold text-indigo-700">
+              总站成本 ¥{{ ord.cost_total_yuan.toFixed(2) }}
+            </span>
+            <span class="text-base font-extrabold text-rose-600">
+              {{ ord.agent_id ? "代理售 " : "" }}¥{{ ord.total_price_yuan.toFixed(2) }}
+            </span>
           </div>
         </div>
 
@@ -371,6 +394,7 @@ const statusTabs = [
 ];
 
 const statusFilter = ref("active");
+const sourceFilter = ref("all");
 const searchKeyword = ref("");
 const orders = ref([]);
 const stats = ref(null);
@@ -504,7 +528,11 @@ async function loadOrders(silent = false) {
   if (!silent) loading.value = true;
   try {
     const { data } = await apiClient.get("/admin/orders", {
-      params: { status_filter: statusFilter.value, q: searchKeyword.value.trim() },
+      params: {
+        status_filter: statusFilter.value,
+        source: sourceFilter.value,
+        q: searchKeyword.value.trim(),
+      },
     });
     orders.value = data;
   } catch (err) {

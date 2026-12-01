@@ -1,6 +1,16 @@
 from datetime import datetime, timezone
 import random
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, Text, TypeDecorator
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    JSON,
+    String,
+    Text,
+    TypeDecorator,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -70,10 +80,20 @@ class Order(Base):
     product_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("products.id", ondelete="SET NULL"), nullable=True
     )
+    # 代理归属与分销结算快照（直营订单 agent_id 为空）
+    agent_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("agents.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    agent_name_snapshot: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    agent_slug_snapshot: Mapped[str] = mapped_column(String(50), default="", nullable=False)
+
     product_name_snapshot: Mapped[str] = mapped_column(String(120), nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     unit_price_cents_snapshot: Mapped[int] = mapped_column(Integer, nullable=False)
     total_price_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    cost_unit_price_cents_snapshot: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    cost_total_cents: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    profit_cents: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     estimated_minutes_snapshot: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
 
     payment_method: Mapped[str] = mapped_column(String(20), nullable=False)
@@ -121,3 +141,73 @@ class ShopSetting(Base):
     auto_desensitize_hours: Mapped[int] = mapped_column(Integer, default=24, nullable=False)
     push_provider: Mapped[str] = mapped_column(String(30), default="none", nullable=False)
     push_config: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+
+
+class Agent(Base):
+    """分销代理商表：支持独立分站链接、自由定价、自有收款码与预充成本余额。"""
+
+    __tablename__ = "agents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(60), unique=True, index=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    # 分站访问后缀，例如 xiaoming -> /s/xiaoming
+    slug: Mapped[str] = mapped_column(String(50), unique=True, index=True, nullable=False)
+    shop_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    announcement: Mapped[str] = mapped_column(
+        Text,
+        default="欢迎自助下单！付款后请上传截图与转账单号，提交即可查看总站实时排队进度。",
+        nullable=False,
+    )
+    contact_wechat: Mapped[str] = mapped_column(String(80), default="", nullable=False)
+    apply_remark: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+
+    # 状态：pending（待审核）| active（已开通）| rejected（已拒绝）| disabled（已停用）
+    status: Mapped[str] = mapped_column(String(20), index=True, default="pending", nullable=False)
+    review_remark: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    # 代理预充成本余额（单位：分），每单按总站商品成本价自动扣减
+    balance_cents: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+    alipay_qr_filename: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    wechat_pay_qr_filename: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    cs_wechat_qr_filename: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class AgentProductPrice(Base):
+    """代理分站商品定价表：记录各代理对每个商品的自定义售价与上架开关。"""
+
+    __tablename__ = "agent_product_prices"
+    __table_args__ = (UniqueConstraint("agent_id", "product_id", name="uq_agent_product"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    agent_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    product_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # 代理自定义零售价（分），可高于或低于总站成本价
+    sale_price_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class AgentBalanceLog(Base):
+    """代理预充余额资金流水表：记录总站加款、下单扣成本、驳回退回及人工调账。"""
+
+    __tablename__ = "agent_balance_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    agent_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    change_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    balance_after_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    # topup（总站加款）| adjust（余额调整）| order_deduct（下单扣成本）| order_refund（驳回退回成本）
+    action_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    related_order_no: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    remark: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True, default=utc_now, nullable=False)
