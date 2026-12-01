@@ -2,6 +2,14 @@
   <div v-if="loading" class="h-64 animate-pulse rounded-2xl bg-white p-6 shadow-sm" />
 
   <div v-else class="space-y-6">
+    <div
+      v-if="toast.text"
+      class="fixed bottom-5 right-5 z-50 rounded-xl px-4 py-2.5 text-xs font-medium text-white shadow-lg"
+      :class="toast.isError ? 'bg-rose-600' : 'bg-slate-900'"
+    >
+      {{ toast.text }}
+    </div>
+
     <!-- QR Codes Upload Section -->
     <section class="rounded-2xl bg-white p-5 shadow-sm">
       <h2 class="text-base font-bold text-slate-900">收款码与客服微信二维码设置</h2>
@@ -192,6 +200,14 @@ const saving = ref(false);
 const testingPush = ref(false);
 const saveNotice = ref("");
 const pushFeedback = ref(null);
+const toast = ref({ text: "", isError: false });
+
+function showToast(text, isError = false) {
+  toast.value = { text, isError };
+  setTimeout(() => {
+    toast.value = { text: "", isError: false };
+  }, 2600);
+}
 
 const settings = ref({
   shop_name: "",
@@ -234,18 +250,22 @@ async function uploadQr(qrType, event) {
   try {
     const { data } = await apiClient.post("/admin/settings/qrcode", formData);
     settings.value = data;
-    saveNotice.value = "二维码已更新";
-    setTimeout(() => { saveNotice.value = ""; }, 2500);
+    showToast("二维码已更新");
   } catch (err) {
-    alert(extractErrorMessage(err, "上传二维码失败"));
+    showToast(extractErrorMessage(err, "上传二维码失败"), true);
   } finally {
     event.target.value = "";
   }
 }
 
 async function deleteQr(qrType) {
-  const { data } = await apiClient.delete(`/admin/settings/qrcode/${qrType}`);
-  settings.value = data;
+  try {
+    const { data } = await apiClient.delete(`/admin/settings/qrcode/${qrType}`);
+    settings.value = data;
+    showToast("二维码已移除");
+  } catch (err) {
+    showToast(extractErrorMessage(err, "移除二维码失败"), true);
+  }
 }
 
 async function saveSettings() {
@@ -266,9 +286,10 @@ async function saveSettings() {
     });
     settings.value = data;
     saveNotice.value = "设置已保存并立即生效";
+    showToast("设置已保存并立即生效");
     setTimeout(() => { saveNotice.value = ""; }, 2500);
   } catch (err) {
-    alert(extractErrorMessage(err, "保存失败"));
+    showToast(extractErrorMessage(err, "保存失败"), true);
   } finally {
     saving.value = false;
   }

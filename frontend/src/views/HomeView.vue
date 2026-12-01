@@ -83,6 +83,37 @@
         </div>
       </section>
 
+      <!-- How it works mini strip -->
+      <section class="mt-4 grid grid-cols-3 gap-2.5 text-center text-xs sm:gap-3">
+        <div class="rounded-xl border border-slate-200/80 bg-white px-3 py-2.5 shadow-sm">
+          <div class="font-semibold text-indigo-600">1. 选品扫码付款</div>
+          <div class="mt-0.5 text-[11px] text-slate-500">支持支付宝 / 微信收款码</div>
+        </div>
+        <div class="rounded-xl border border-slate-200/80 bg-white px-3 py-2.5 shadow-sm">
+          <div class="font-semibold text-indigo-600">2. 传截图填账号</div>
+          <div class="mt-0.5 text-[11px] text-slate-500">隐私加密保存且支持脱敏</div>
+        </div>
+        <div class="rounded-xl border border-slate-200/80 bg-white px-3 py-2.5 shadow-sm">
+          <div class="font-semibold text-indigo-600">3. 实时查排队</div>
+          <div class="mt-0.5 text-[11px] text-slate-500">随时查看前方单数与进度</div>
+        </div>
+      </section>
+
+      <!-- Load Error Banner -->
+      <section
+        v-if="loadError"
+        class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700"
+      >
+        <span>{{ loadError }}</span>
+        <button
+          type="button"
+          class="rounded-lg bg-rose-600 px-3 py-1 font-medium text-white hover:bg-rose-700"
+          @click="loadStoreData"
+        >
+          重新加载
+        </button>
+      </section>
+
       <!-- Recent Orders Quick Banner -->
       <section
         v-if="recentOrders.length > 0"
@@ -232,7 +263,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import {
   ChevronRight,
@@ -242,18 +273,20 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-vue-next";
-import { apiClient } from "../api/client";
+import { apiClient, extractErrorMessage } from "../api/client";
 import CustomerServiceModal from "../components/CustomerServiceModal.vue";
 import { getRecentOrders } from "../utils/orderStorage";
 
 const router = useRouter();
 const loading = ref(true);
+const loadError = ref("");
 const overview = ref(null);
 const products = ref([]);
 const selectedCategory = ref("全部");
 const keyword = ref("");
 const csModalOpen = ref(false);
 const recentOrders = ref([]);
+let refreshTimer = null;
 
 const categories = computed(() => {
   const set = new Set(products.value.map((p) => p.category).filter(Boolean));
@@ -277,8 +310,9 @@ function goCheckout(productId) {
   router.push(`/checkout/${productId}`);
 }
 
-onMounted(async () => {
-  recentOrders.value = getRecentOrders();
+async function loadStoreData(silent = false) {
+  if (!silent) loading.value = true;
+  loadError.value = "";
   try {
     const [ovRes, prodRes] = await Promise.all([
       apiClient.get("/shop/overview"),
@@ -286,8 +320,22 @@ onMounted(async () => {
     ]);
     overview.value = ovRes.data;
     products.value = prodRes.data;
+  } catch (err) {
+    if (!silent) {
+      loadError.value = extractErrorMessage(err, "加载商品信息失败，请确认后端服务已启动");
+    }
   } finally {
     loading.value = false;
   }
+}
+
+onMounted(async () => {
+  recentOrders.value = getRecentOrders();
+  await loadStoreData();
+  refreshTimer = setInterval(() => loadStoreData(true), 30000);
+});
+
+onUnmounted(() => {
+  if (refreshTimer) clearInterval(refreshTimer);
 });
 </script>

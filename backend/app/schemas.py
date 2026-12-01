@@ -243,3 +243,21 @@ class PushTestResponse(BaseModel):
     success: bool
     provider: str
     message: str
+
+
+class AdminOrderStatsOut(BaseModel):
+    pending_verify: int
+    queued: int
+    processing: int
+    completed: int
+    rejected: int
+    active_total: int
+    total_orders: int
+    today_orders: int
+    today_completed: int
+    today_revenue_cents: int
+
+    @computed_field
+    @property
+    def today_revenue_yuan(self) -> float:
+        return round(self.today_revenue_cents / 100, 2)

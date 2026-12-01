@@ -1,8 +1,9 @@
+from datetime import datetime, timezone
 from typing import Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.auth import create_admin_token, require_admin, require_admin_flexible, verify_admin_credentials
@@ -12,6 +13,7 @@ from app.models import Order, Product, ShopSetting, utc_now
 from app.schemas import (
     AdminLoginRequest,
     AdminLoginResponse,
+    AdminOrderStatsOut,
     FormEntryOut,
     OrderAdminOut,
     OrderStatusUpdate,
@@ -29,7 +31,11 @@ from app.services.notify_service import (
     send_wechat_notification,
 )
 from app.services.queue_service import ACTIVE_QUEUE_STATUSES, calculate_order_queue_info
-from app.services.shop_service import desensitize_order_entries, get_or_create_shop_setting
+from app.services.shop_service import (
+    desensitize_expired_orders,
+    desensitize_order_entries,
+    get_or_create_shop_setting,
+)
 from app.services.storage_service import (
     remove_file_quietly,
     safe_resolve_media_path,
@@ -110,6 +116,44 @@ def admin_login(body: AdminLoginRequest, settings: Settings = Depends(get_settin
     )
 
 
+@router.get("/stats", response_model=AdminOrderStatsOut)
+def get_admin_order_stats(
+    _admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    rows = db.execute(select(Order.status, func.count(Order.id)).group_by(Order.status)).all()
+    counts = {status_name: int(cnt) for status_name, cnt in rows}
+
+    local_midnight = (
+        datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    )
+    today_orders_rows = db.execute(
+        select(Order.status, Order.total_price_cents).where(Order.created_at >= local_midnight)
+    ).all()
+    today_orders = len(today_orders_rows)
+    today_completed = sum(1 for st, _ in today_orders_rows if st == "completed")
+    today_revenue_cents = sum(cents for st, cents in today_orders_rows if st != "rejected")
+
+    pending_verify = counts.get("pending_verify", 0)
+    queued = counts.get("queued", 0)
+    processing = counts.get("processing", 0)
+    completed = counts.get("completed", 0)
+    rejected = counts.get("rejected", 0)
+
+    return AdminOrderStatsOut(
+        pending_verify=pending_verify,
+        queued=queued,
+        processing=processing,
+        completed=completed,
+        rejected=rejected,
+        active_total=pending_verify + queued + processing,
+        total_orders=sum(counts.values()),
+        today_orders=today_orders,
+        today_completed=today_completed,
+        today_revenue_cents=today_revenue_cents,
+    )
+
+
 @router.get("/orders", response_model=list[OrderAdminOut])
 def list_admin_orders(
     status_filter: str = Query(default="active"),
@@ -117,6 +161,9 @@ def list_admin_orders(
     _admin: str = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    setting = get_or_create_shop_setting(db)
+    desensitize_expired_orders(db, setting.auto_desensitize_hours)
+
     stmt = select(Order)
     if status_filter == "active":
         stmt = stmt.where(Order.status.in_(ACTIVE_QUEUE_STATUSES))
@@ -141,7 +188,6 @@ def list_admin_orders(
         stmt = stmt.order_by(Order.created_at.desc(), Order.id.desc())
 
     orders = db.scalars(stmt.limit(300)).all()
-    setting = get_or_create_shop_setting(db)
     return [_build_admin_order_out(db, order, setting) for order in orders]
 
 

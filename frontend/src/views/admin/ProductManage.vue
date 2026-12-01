@@ -14,6 +14,10 @@
       </button>
     </div>
 
+    <div v-if="toastMsg" class="fixed bottom-5 right-5 z-50 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg">
+      {{ toastMsg }}
+    </div>
+
     <div v-if="loading" class="h-44 animate-pulse rounded-2xl bg-white p-6 shadow-sm" />
 
     <div v-else class="grid gap-4 md:grid-cols-2">
@@ -61,6 +65,13 @@
             @click="toggleActive(prod)"
           >
             {{ prod.is_active ? "下架" : "上架" }}
+          </button>
+          <button
+            type="button"
+            class="rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200"
+            @click="duplicateProduct(prod)"
+          >
+            复制商品
           </button>
           <button
             type="button"
@@ -223,6 +234,14 @@ const products = ref([]);
 const modalOpen = ref(false);
 const editingId = ref(null);
 const formError = ref("");
+const toastMsg = ref("");
+
+function showToast(msg) {
+  toastMsg.value = msg;
+  setTimeout(() => {
+    toastMsg.value = "";
+  }, 2400);
+}
 
 const form = reactive({
   name: "",
@@ -285,6 +304,24 @@ function openEdit(prod) {
   modalOpen.value = true;
 }
 
+function duplicateProduct(prod) {
+  editingId.value = null;
+  formError.value = "";
+  Object.assign(form, {
+    name: `${prod.name} (副本)`,
+    category: prod.category,
+    badge: prod.badge,
+    description: prod.description,
+    priceYuan: prod.price_yuan,
+    stock: prod.stock,
+    estimated_minutes: prod.estimated_minutes,
+    sort_order: prod.sort_order + 5,
+    is_active: prod.is_active,
+    form_fields: (prod.form_fields || []).map((f) => ({ ...f })),
+  });
+  modalOpen.value = true;
+}
+
 function addField() {
   const n = form.form_fields.length + 1;
   form.form_fields.push({
@@ -315,8 +352,10 @@ async function saveProduct() {
   try {
     if (editingId.value) {
       await apiClient.put(`/admin/products/${editingId.value}`, payload);
+      showToast("商品已更新");
     } else {
       await apiClient.post("/admin/products", payload);
+      showToast("新商品已上架");
     }
     modalOpen.value = false;
     await loadProducts();
@@ -326,14 +365,24 @@ async function saveProduct() {
 }
 
 async function toggleActive(prod) {
-  await apiClient.put(`/admin/products/${prod.id}`, { is_active: !prod.is_active });
-  await loadProducts();
+  try {
+    await apiClient.put(`/admin/products/${prod.id}`, { is_active: !prod.is_active });
+    showToast(prod.is_active ? "商品已下架" : "商品已上架");
+    await loadProducts();
+  } catch (err) {
+    showToast(extractErrorMessage(err, "操作失败"));
+  }
 }
 
 async function removeProduct(prod) {
   if (!window.confirm(`确定删除商品「${prod.name}」吗？历史订单快照不会受影响。`)) return;
-  await apiClient.delete(`/admin/products/${prod.id}`);
-  await loadProducts();
+  try {
+    await apiClient.delete(`/admin/products/${prod.id}`);
+    showToast("商品已删除");
+    await loadProducts();
+  } catch (err) {
+    showToast(extractErrorMessage(err, "删除失败"));
+  }
 }
 
 onMounted(loadProducts);

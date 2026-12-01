@@ -37,13 +37,29 @@
           <strong>提示：店主当前处于休息状态</strong>（营业时间：{{ overview.business_hours_text }}）。您仍可正常付款提交进入队列，店主恢复营业后将按顺序第一时间处理。
         </div>
 
+        <!-- Out of Stock Alert -->
+        <div
+          v-if="product.stock === 0"
+          class="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs font-medium text-rose-700"
+        >
+          该商品当前已售罄，暂不支持下单提交，请联系客服或返回首页选购其他产品。
+        </div>
+
         <!-- Product Summary -->
         <section class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
           <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <span class="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-600">
-                {{ product.category }}
-              </span>
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-600">
+                  {{ product.category }}
+                </span>
+                <span
+                  v-if="overview"
+                  class="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600"
+                >
+                  当前前方 {{ overview.active_queue_count }} 单排队 · 预计约 {{ overview.new_order_eta_min }} ~ {{ overview.new_order_eta_max }} 分钟
+                </span>
+              </div>
               <h1 class="mt-1.5 text-lg font-bold text-slate-900">{{ product.name }}</h1>
               <p class="mt-1 text-xs text-slate-500">{{ product.description }}</p>
             </div>
@@ -155,14 +171,25 @@
           </div>
 
           <div class="mt-4 space-y-4">
-            <!-- Screenshot Upload -->
+            <!-- Screenshot Upload (Click / Drag-Drop / Ctrl+V Paste) -->
             <div>
-              <label class="mb-1.5 block text-sm font-medium text-slate-700">
-                付款截图 <span class="text-rose-500">*</span>
-              </label>
+              <div class="mb-1.5 flex items-center justify-between">
+                <label class="text-sm font-medium text-slate-700">
+                  付款截图 <span class="text-rose-500">*</span>
+                </label>
+                <span class="text-[11px] text-slate-400">支持点击、拖拽图片或直接 Ctrl+V 粘贴截图</span>
+              </div>
 
               <label
-                class="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/70 p-4 transition hover:border-indigo-400 hover:bg-indigo-50/30"
+                class="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-4 transition"
+                :class="
+                  isDragging
+                    ? 'border-indigo-500 bg-indigo-50/70'
+                    : 'border-slate-300 bg-slate-50/70 hover:border-indigo-400 hover:bg-indigo-50/30'
+                "
+                @dragover.prevent="isDragging = true"
+                @dragleave.prevent="isDragging = false"
+                @drop.prevent="handleDropScreenshot"
               >
                 <input
                   type="file"
@@ -173,12 +200,12 @@
                 <template v-if="previewUrl">
                   <img :src="previewUrl" alt="付款截图预览" class="max-h-52 rounded-lg object-contain shadow-sm" />
                   <span class="mt-2 text-xs text-indigo-600">
-                    点击更换截图（{{ compressionNote }}）
+                    点击或拖拽更换截图（{{ compressionNote }}）
                   </span>
                 </template>
                 <template v-else>
                   <UploadCloud class="h-8 w-8 text-indigo-500" />
-                  <span class="mt-1.5 text-sm font-medium text-slate-700">点击上传付款成功截图</span>
+                  <span class="mt-1.5 text-sm font-medium text-slate-700">点击上传 / 拖拽 / Ctrl+V 粘贴付款成功截图</span>
                   <span class="mt-0.5 text-xs text-slate-400">支持 JPG / PNG / WEBP，自动压缩上传</span>
                 </template>
               </label>
@@ -306,11 +333,11 @@
 
             <button
               type="submit"
-              :disabled="submitting"
+              :disabled="submitting || product.stock === 0"
               class="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-6 py-3 text-sm font-semibold text-white shadow-md transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60 sm:flex-initial sm:min-w-[220px]"
             >
               <Loader2 v-if="submitting" class="h-4 w-4 animate-spin" />
-              <span>{{ submitting ? "正在提交并分配排队..." : "我已付款，提交并查看排队" }}</span>
+              <span>{{ product.stock === 0 ? "商品暂时售罄" : submitting ? "正在提交并分配排队..." : "我已付款，提交并查看排队" }}</span>
             </button>
           </div>
         </section>
@@ -327,7 +354,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   ArrowLeft,
@@ -361,6 +388,7 @@ const showPasswords = reactive({});
 const screenshotFile = ref(null);
 const previewUrl = ref("");
 const compressionNote = ref("");
+const isDragging = ref(false);
 const submitting = ref(false);
 const errorMsg = ref("");
 const csModalOpen = ref(false);
@@ -386,11 +414,9 @@ function increaseQty() {
   if (quantity.value < maxQty) quantity.value += 1;
 }
 
-async function handleScreenshotChange(event) {
-  errorMsg.value = "";
-  const rawFile = event.target.files?.[0];
+async function processScreenshotFile(rawFile) {
   if (!rawFile) return;
-
+  errorMsg.value = "";
   try {
     const compressed = await compressImageFile(rawFile);
     screenshotFile.value = compressed;
@@ -403,6 +429,32 @@ async function handleScreenshotChange(event) {
     }
   } catch (err) {
     errorMsg.value = err.message || "图片处理失败";
+  }
+}
+
+async function handleScreenshotChange(event) {
+  const rawFile = event.target.files?.[0];
+  await processScreenshotFile(rawFile);
+  event.target.value = "";
+}
+
+async function handleDropScreenshot(event) {
+  isDragging.value = false;
+  const rawFile = event.dataTransfer?.files?.[0];
+  await processScreenshotFile(rawFile);
+}
+
+async function handlePasteScreenshot(event) {
+  const items = event.clipboardData?.items;
+  if (!items) return;
+  for (const item of items) {
+    if (item.type.startsWith("image/")) {
+      const file = item.getAsFile();
+      if (file) {
+        await processScreenshotFile(file);
+        break;
+      }
+    }
   }
 }
 
@@ -453,6 +505,7 @@ async function submitOrder() {
 }
 
 onMounted(async () => {
+  window.addEventListener("paste", handlePasteScreenshot);
   try {
     const [ovRes, prodRes] = await Promise.all([
       apiClient.get("/shop/overview"),
@@ -469,8 +522,15 @@ onMounted(async () => {
     if (!overview.value.alipay_qr_url && overview.value.wechat_pay_qr_url) {
       paymentMethod.value = "wechat";
     }
+  } catch (err) {
+    errorMsg.value = extractErrorMessage(err, "加载商品信息失败，请刷新重试");
   } finally {
     loading.value = false;
   }
+});
+
+onUnmounted(() => {
+  window.removeEventListener("paste", handlePasteScreenshot);
+  if (previewUrl.value) URL.revokeObjectURL(previewUrl.value);
 });
 </script>

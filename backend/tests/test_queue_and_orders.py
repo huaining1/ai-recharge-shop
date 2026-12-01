@@ -202,3 +202,22 @@ def test_privacy_isolation_and_sensitive_masking(client: TestClient):
     assert "MyPlainPassword999" not in values_by_key["password"]
     assert "alice.wang@gmail.com" != values_by_key["account"]
     assert "***" in values_by_key["account"]
+
+
+def test_track_order_with_12_char_trade_no_via_credential(client: TestClient):
+    prod_id = client.get("/api/products").json()[0]["id"]
+    trade_no_12 = "TX2026120199"  # exactly 12 chars
+    created = _submit_order(client, prod_id, trade_no_12).json()
+
+    resp = client.get(
+        "/api/orders/track",
+        params={"order_no": created["order_no"], "credential": trade_no_12},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["order_no"] == created["order_no"]
+
+    resp_by_token = client.get(
+        "/api/orders/track",
+        params={"order_no": created["order_no"], "credential": created["query_token"]},
+    )
+    assert resp_by_token.status_code == 200

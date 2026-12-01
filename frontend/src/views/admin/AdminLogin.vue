@@ -23,13 +23,23 @@
 
         <div>
           <label class="mb-1 block text-xs font-medium text-slate-600">登录密码</label>
-          <input
-            v-model="password"
-            type="password"
-            required
-            autocomplete="current-password"
-            class="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
-          />
+          <div class="relative">
+            <input
+              v-model="password"
+              :type="showPassword ? 'text' : 'password'"
+              required
+              autocomplete="current-password"
+              class="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 pr-10 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+            />
+            <button
+              type="button"
+              class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+              @click="showPassword = !showPassword"
+            >
+              <EyeOff v-if="showPassword" class="h-4 w-4" />
+              <Eye v-else class="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         <p v-if="errorMsg" class="rounded-lg bg-rose-50 px-3 py-2 text-xs font-medium text-rose-600">
@@ -56,7 +66,7 @@
 <script setup>
 import { ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { Lock } from "lucide-vue-next";
+import { Eye, EyeOff, Lock } from "lucide-vue-next";
 import { ADMIN_TOKEN_KEY, apiClient, extractErrorMessage } from "../../api/client";
 
 const route = useRoute();
@@ -64,6 +74,7 @@ const router = useRouter();
 
 const username = ref("");
 const password = ref("");
+const showPassword = ref(false);
 const loading = ref(false);
 const errorMsg = ref("");
 

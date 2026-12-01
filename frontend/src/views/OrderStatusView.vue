@@ -152,14 +152,24 @@
           <section class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm md:col-span-3">
             <div class="flex items-center justify-between border-b border-slate-100 pb-3">
               <h2 class="text-base font-bold text-slate-900">订单信息</h2>
-              <button
-                type="button"
-                class="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200"
-                @click="copyOrderNo"
-              >
-                <Copy class="h-3.5 w-3.5" />
-                {{ copiedOrder ? "已复制单号" : "复制单号" }}
-              </button>
+              <div class="flex items-center gap-2">
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100"
+                  @click="copyTrackLink"
+                >
+                  <Link2 class="h-3.5 w-3.5" />
+                  {{ copiedLink ? "已复制查单链接" : "复制查单链接" }}
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200"
+                  @click="copyOrderNo"
+                >
+                  <Copy class="h-3.5 w-3.5" />
+                  {{ copiedOrder ? "已复制单号" : "复制单号" }}
+                </button>
+              </div>
             </div>
 
             <dl class="mt-4 space-y-2.5 text-sm">
@@ -185,10 +195,27 @@
                 <dt class="text-slate-500">提交时间</dt>
                 <dd class="text-slate-700">{{ formatLocalTime(order.created_at) }}</dd>
               </div>
+              <div v-if="order.started_at" class="flex justify-between gap-4">
+                <dt class="text-slate-500">开始处理</dt>
+                <dd class="text-slate-700">{{ formatLocalTime(order.started_at) }}</dd>
+              </div>
+              <div v-if="order.completed_at" class="flex justify-between gap-4">
+                <dt class="text-slate-500">完成时间</dt>
+                <dd class="font-medium text-emerald-700">{{ formatLocalTime(order.completed_at) }}</dd>
+              </div>
 
               <div v-for="entry in order.form_entries" :key="entry.key" class="flex justify-between gap-4">
                 <dt class="text-slate-500">{{ entry.label }}</dt>
                 <dd class="text-right text-slate-800">{{ entry.value }}</dd>
+              </div>
+
+              <div v-if="order.contact_info_masked" class="flex justify-between gap-4">
+                <dt class="text-slate-500">预留联系</dt>
+                <dd class="text-right text-slate-700">{{ order.contact_info_masked }}</dd>
+              </div>
+              <div v-if="order.customer_remark" class="flex justify-between gap-4">
+                <dt class="text-slate-500">订单留言</dt>
+                <dd class="text-right text-slate-700">{{ order.customer_remark }}</dd>
               </div>
             </dl>
           </section>
@@ -256,6 +283,7 @@ import { useRoute, useRouter } from "vue-router";
 import {
   ArrowLeft,
   Copy,
+  Link2,
   MessageCircle,
   QrCode,
   RefreshCw,
@@ -276,6 +304,8 @@ const order = ref(null);
 const recentOrders = ref([]);
 const csModalOpen = ref(false);
 const copiedOrder = ref(false);
+const copiedLink = ref(false);
+const defaultDocTitle = document.title;
 
 const lookupOrderNo = ref("");
 const lookupCredential = ref("");
@@ -323,6 +353,7 @@ async function fetchOrder(silent = false) {
   const orderNo = String(route.query.order_no || lookupOrderNo.value || "").trim();
   const token = String(route.query.token || "").trim();
   const tradeNo = String(route.query.trade_no || "").trim();
+  const credential = String(route.query.credential || "").trim();
   if (!orderNo) return;
 
   if (!silent) loading.value = !order.value;
@@ -332,12 +363,15 @@ async function fetchOrder(silent = false) {
     const params = { order_no: orderNo };
     if (token) params.token = token;
     else if (tradeNo) params.trade_no = tradeNo;
+    else if (credential) params.credential = credential;
 
     const { data } = await apiClient.get("/orders/track", { params });
     order.value = data;
     countdown.value = 15;
+    document.title = `【${statusLabel(data.status)}】${data.order_no}`;
   } catch (err) {
     order.value = null;
+    document.title = defaultDocTitle;
     errorMsg.value = extractErrorMessage(err, "查询失败，请核对订单号与查询凭证");
   } finally {
     loading.value = false;
@@ -352,14 +386,10 @@ function manualLookup() {
     errorMsg.value = "请填写订单号及查询码（或转账单号）";
     return;
   }
-  // Heuristic: query_token is base64url (~12 chars), trade_no works for both fallback checks
-  const query = { order_no: ordNo };
-  if (cred.length === 12 && /^[A-Za-z0-9_-]+$/.test(cred)) {
-    query.token = cred;
-  } else {
-    query.trade_no = cred;
-  }
-  router.replace({ path: "/track", query });
+  router.replace({
+    path: "/track",
+    query: { order_no: ordNo, credential: cred },
+  });
 }
 
 function selectSavedOrder(item) {
@@ -380,13 +410,27 @@ async function copyOrderNo() {
   }
 }
 
+async function copyTrackLink() {
+  if (!order.value) return;
+  const ok = await copyText(window.location.href);
+  if (ok) {
+    copiedLink.value = true;
+    setTimeout(() => {
+      copiedLink.value = false;
+    }, 2000);
+  }
+}
+
 watch(
   () => route.query,
   (q) => {
     if (q.order_no) {
       lookupOrderNo.value = String(q.order_no);
-      lookupCredential.value = String(q.token || q.trade_no || "");
+      lookupCredential.value = String(q.token || q.trade_no || q.credential || "");
       fetchOrder();
+    } else {
+      order.value = null;
+      document.title = defaultDocTitle;
     }
   },
   { immediate: true }
@@ -413,5 +457,6 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (timerId) clearInterval(timerId);
+  document.title = defaultDocTitle;
 });
 </script>

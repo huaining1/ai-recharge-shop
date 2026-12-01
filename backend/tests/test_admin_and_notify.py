@@ -191,3 +191,53 @@ def test_rate_limit_blocks_burst_orders(client: TestClient, monkeypatch):
         files={"screenshot": ("pay.png", img_bytes, "image/png")},
     )
     assert blocked.status_code == 429
+
+
+def test_admin_stats_endpoint(client: TestClient, admin_headers: dict):
+    assert client.get("/api/admin/stats").status_code == 401
+    prod = client.get("/api/products").json()[0]
+    img_bytes = make_test_png_bytes()
+
+    r1 = client.post(
+        "/api/orders",
+        data={
+            "product_id": str(prod["id"]),
+            "quantity": "1",
+            "payment_method": "alipay",
+            "trade_no": "STATS_001",
+            "form_data_json": json.dumps({"account": "s1@example.com", "password": "pw"}),
+        },
+        files={"screenshot": ("pay.png", img_bytes, "image/png")},
+    )
+    assert r1.status_code == 201
+
+    r2 = client.post(
+        "/api/orders",
+        data={
+            "product_id": str(prod["id"]),
+            "quantity": "1",
+            "payment_method": "wechat",
+            "trade_no": "STATS_002",
+            "form_data_json": json.dumps({"account": "s2@example.com", "password": "pw"}),
+        },
+        files={"screenshot": ("pay.png", img_bytes, "image/png")},
+    )
+    assert r2.status_code == 201
+
+    orders = client.get("/api/admin/orders?status_filter=active", headers=admin_headers).json()
+    client.patch(
+        f"/api/admin/orders/{orders[0]['id']}/status",
+        headers=admin_headers,
+        json={"status": "completed", "admin_remark": "done"},
+    )
+
+    stats_resp = client.get("/api/admin/stats", headers=admin_headers)
+    assert stats_resp.status_code == 200
+    stats = stats_resp.json()
+    assert stats["pending_verify"] == 1
+    assert stats["completed"] == 1
+    assert stats["active_total"] == 1
+    assert stats["total_orders"] == 2
+    assert stats["today_orders"] == 2
+    assert stats["today_completed"] == 1
+    assert stats["today_revenue_cents"] == prod["price_cents"] * 2

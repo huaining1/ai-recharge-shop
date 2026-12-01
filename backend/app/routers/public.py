@@ -267,6 +267,7 @@ def track_order(
     order_no: str = Query(..., min_length=4, max_length=40),
     token: str | None = Query(default=None),
     trade_no: str | None = Query(default=None),
+    credential: str | None = Query(default=None),
     db: Session = Depends(get_db),
 ):
     order = db.scalar(select(Order).where(Order.order_no == order_no.strip()))
@@ -276,8 +277,14 @@ def track_order(
     token_ok = bool(token and hmac.compare_digest(token.strip(), order.query_token))
     normalized_trade = "".join((trade_no or "").split())
     trade_ok = bool(normalized_trade and hmac.compare_digest(normalized_trade, order.trade_no))
+    cred_raw = (credential or "").strip()
+    cred_no_ws = "".join((credential or "").split())
+    cred_ok = bool(
+        (cred_raw and hmac.compare_digest(cred_raw, order.query_token))
+        or (cred_no_ws and hmac.compare_digest(cred_no_ws, order.trade_no))
+    )
 
-    if not token_ok and not trade_ok:
+    if not token_ok and not trade_ok and not cred_ok:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="查询凭证无效，请核对专属查询码或付款转账单号",

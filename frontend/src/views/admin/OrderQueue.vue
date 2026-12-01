@@ -1,5 +1,37 @@
 <template>
   <div class="space-y-4">
+    <!-- Overview Stats Cards -->
+    <div v-if="stats" class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div class="rounded-2xl border border-amber-200/70 bg-white p-4 shadow-sm">
+        <div class="text-xs font-medium text-slate-500">待核验付款</div>
+        <div class="mt-1 flex items-baseline gap-2">
+          <span class="text-2xl font-extrabold text-amber-600">{{ stats.pending_verify }}</span>
+          <span class="text-[11px] text-slate-400">单需核对截图</span>
+        </div>
+      </div>
+      <div class="rounded-2xl border border-indigo-200/70 bg-white p-4 shadow-sm">
+        <div class="text-xs font-medium text-slate-500">排队 & 处理中</div>
+        <div class="mt-1 flex items-baseline gap-2">
+          <span class="text-2xl font-extrabold text-indigo-600">{{ stats.queued + stats.processing }}</span>
+          <span class="text-[11px] text-slate-400">排队 {{ stats.queued }} / 处理 {{ stats.processing }}</span>
+        </div>
+      </div>
+      <div class="rounded-2xl border border-emerald-200/70 bg-white p-4 shadow-sm">
+        <div class="text-xs font-medium text-slate-500">今日订单 / 完成</div>
+        <div class="mt-1 flex items-baseline gap-2">
+          <span class="text-2xl font-extrabold text-emerald-600">{{ stats.today_orders }}</span>
+          <span class="text-[11px] text-slate-400">已完成 {{ stats.today_completed }}</span>
+        </div>
+      </div>
+      <div class="rounded-2xl border border-rose-200/70 bg-white p-4 shadow-sm">
+        <div class="text-xs font-medium text-slate-500">今日有效金额</div>
+        <div class="mt-1 flex items-baseline gap-1">
+          <span class="text-xs font-bold text-rose-500">¥</span>
+          <span class="text-2xl font-extrabold text-rose-600">{{ stats.today_revenue_yuan.toFixed(2) }}</span>
+        </div>
+      </div>
+    </div>
+
     <!-- Filter & Search Bar -->
     <div class="flex flex-col gap-3 rounded-2xl bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
       <div class="flex flex-wrap gap-1.5">
@@ -7,7 +39,7 @@
           v-for="tab in statusTabs"
           :key="tab.value"
           type="button"
-          class="rounded-xl px-3 py-1.5 text-xs font-medium transition"
+          class="inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium transition"
           :class="
             statusFilter === tab.value
               ? 'bg-indigo-600 text-white shadow-sm'
@@ -15,22 +47,42 @@
           "
           @click="changeFilter(tab.value)"
         >
-          {{ tab.label }}
+          <span>{{ tab.label }}</span>
+          <span
+            v-if="stats && tabCount(tab.value) !== null"
+            class="rounded-full px-1.5 py-0.2 text-[10px] font-bold"
+            :class="statusFilter === tab.value ? 'bg-white/25 text-white' : 'bg-white text-slate-600'"
+          >
+            {{ tabCount(tab.value) }}
+          </span>
         </button>
       </div>
 
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          class="rounded-xl px-3 py-1.5 text-xs font-medium transition"
+          :class="
+            soundEnabled
+              ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
+              : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+          "
+          title="后台自动轮询发现新订单时播放提示音"
+          @click="toggleSound"
+        >
+          {{ soundEnabled ? "🔔 新单提示音：开" : "🔕 提示音：关" }}
+        </button>
         <input
           v-model="searchKeyword"
           type="text"
           placeholder="搜索订单号/转账单号/商品..."
-          class="w-48 rounded-xl border border-slate-200 px-3 py-1.5 text-xs outline-none focus:border-indigo-500 sm:w-56"
-          @keyup.enter="loadOrders"
+          class="w-44 rounded-xl border border-slate-200 px-3 py-1.5 text-xs outline-none focus:border-indigo-500 sm:w-52"
+          @keyup.enter="loadAll"
         />
         <button
           type="button"
           class="rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200"
-          @click="loadOrders"
+          @click="loadAll"
         >
           刷新
         </button>
@@ -103,6 +155,17 @@
 
             <!-- Form Entries with 1-click copy -->
             <div class="space-y-1.5 rounded-xl bg-slate-50 p-3">
+              <div class="flex items-center justify-between border-b border-slate-200/70 pb-1.5 text-[11px] text-slate-500">
+                <span>充值账号与提交凭证</span>
+                <button
+                  v-if="ord.form_entries?.length"
+                  type="button"
+                  class="rounded bg-white px-2 py-0.5 font-medium text-indigo-600 ring-1 ring-slate-200 hover:bg-indigo-50"
+                  @click="copyAllEntries(ord)"
+                >
+                  复制全部字段
+                </button>
+              </div>
               <div
                 v-for="entry in ord.form_entries"
                 :key="entry.key"
@@ -192,6 +255,14 @@
             >
               驳回 / 异常
             </button>
+
+            <button
+              type="button"
+              class="rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-200"
+              @click="openRemarkModal(ord, ord.status)"
+            >
+              编辑备注
+            </button>
           </div>
 
           <div class="flex items-center gap-2">
@@ -215,7 +286,14 @@
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
       @click="zoomImg = ''"
     >
-      <img :src="zoomImg" alt="放大付款截图" class="max-h-[90vh] max-w-[95vw] rounded-xl object-contain" />
+      <button
+        type="button"
+        class="absolute right-5 top-5 rounded-full bg-white/15 px-3 py-1.5 text-sm font-bold text-white hover:bg-white/30"
+        @click.stop="zoomImg = ''"
+      >
+        × 关闭
+      </button>
+      <img :src="zoomImg" alt="放大付款截图" class="max-h-[90vh] max-w-[95vw] rounded-xl object-contain" @click.stop />
     </div>
 
     <!-- Status Remark Modal -->
@@ -226,20 +304,26 @@
     >
       <div class="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl">
         <h3 class="text-base font-bold text-slate-900">
-          {{ remarkModal.targetStatus === "completed" ? "完成订单并填写回执" : "驳回订单并说明原因" }}
+          {{
+            remarkModal.targetStatus === "completed"
+              ? "完成订单并填写回执"
+              : remarkModal.targetStatus === "rejected"
+                ? "驳回订单并说明原因"
+                : "编辑订单处理备注"
+          }}
         </h3>
         <p class="mt-1 text-xs text-slate-500">
           {{
-            remarkModal.targetStatus === "completed"
-              ? "客户将在进度查询页看到此回执备注（选填）"
-              : "驳回后该订单将自动移出排队统计，客户会看到您的说明并引导联系客服微信"
+            remarkModal.targetStatus === "rejected"
+              ? "驳回后该订单将自动移出排队统计，客户会看到您的说明并引导联系客服微信"
+              : "客户将在进度查询页看到此回执备注（选填）"
           }}
         </p>
 
         <textarea
           v-model="remarkModal.remark"
           rows="3"
-          :placeholder="remarkModal.targetStatus === 'completed' ? '例如：已为您续费 1 个月 Plus 会员，请重新登录查看。' : '例如：未查到对应收款或截图不完整，请加客服微信核对。'"
+          :placeholder="remarkModal.targetStatus === 'rejected' ? '例如：未查到对应收款或截图不完整，请加客服微信核对。' : '例如：已为您续费 1 个月 Plus 会员，请重新登录查看。'"
           class="mt-3 w-full rounded-xl border border-slate-200 p-3 text-sm outline-none focus:border-indigo-500"
         />
 
@@ -254,7 +338,13 @@
           <button
             type="button"
             class="rounded-xl px-4 py-2 text-xs font-semibold text-white"
-            :class="remarkModal.targetStatus === 'completed' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-rose-600 hover:bg-rose-700'"
+            :class="
+              remarkModal.targetStatus === 'completed'
+                ? 'bg-emerald-600 hover:bg-emerald-700'
+                : remarkModal.targetStatus === 'rejected'
+                  ? 'bg-rose-600 hover:bg-rose-700'
+                  : 'bg-indigo-600 hover:bg-indigo-700'
+            "
             @click="confirmRemarkModal"
           >
             确认提交
@@ -283,9 +373,13 @@ const statusTabs = [
 const statusFilter = ref("active");
 const searchKeyword = ref("");
 const orders = ref([]);
+const stats = ref(null);
 const loading = ref(true);
 const zoomImg = ref("");
 const toastMsg = ref("");
+const soundEnabled = ref(false);
+const defaultDocTitle = document.title;
+let lastPendingCount = null;
 let pollTimer = null;
 
 const remarkModal = reactive({
@@ -294,6 +388,51 @@ const remarkModal = reactive({
   targetStatus: "completed",
   remark: "",
 });
+
+function tabCount(val) {
+  if (!stats.value) return null;
+  const map = {
+    active: stats.value.active_total,
+    pending_verify: stats.value.pending_verify,
+    queued: stats.value.queued,
+    processing: stats.value.processing,
+    completed: stats.value.completed,
+    rejected: stats.value.rejected,
+    all: stats.value.total_orders,
+  };
+  return map[val] ?? null;
+}
+
+function playNewOrderBeep() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    [660, 880].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.08, now + idx * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.18);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.14);
+      osc.stop(now + idx * 0.14 + 0.2);
+    });
+  } catch {
+    // Ignore audio context restriction errors
+  }
+}
+
+function toggleSound() {
+  soundEnabled.value = !soundEnabled.value;
+  if (soundEnabled.value) {
+    playNewOrderBeep();
+    showToast("已开启新订单提示音");
+  }
+}
 
 function showToast(msg) {
   toastMsg.value = msg;
@@ -334,6 +473,33 @@ async function doCopy(text, label) {
   showToast(ok ? `${label}已复制` : "复制失败");
 }
 
+async function copyAllEntries(ord) {
+  const lines = (ord.form_entries || []).map((e) => `${e.label}: ${e.value}`);
+  if (ord.contact_info) lines.push(`联系方式: ${ord.contact_info}`);
+  if (ord.customer_remark) lines.push(`客户留言: ${ord.customer_remark}`);
+  await doCopy(lines.join("\n"), "全部账号信息");
+}
+
+async function loadStats() {
+  try {
+    const { data } = await apiClient.get("/admin/stats");
+    if (
+      lastPendingCount !== null &&
+      data.pending_verify > lastPendingCount &&
+      soundEnabled.value
+    ) {
+      playNewOrderBeep();
+      showToast(`收到新订单！当前有 ${data.pending_verify} 单待核验`);
+    }
+    lastPendingCount = data.pending_verify;
+    stats.value = data;
+    document.title =
+      data.active_total > 0 ? `(${data.active_total} 待处理) 卡网商家工作台` : defaultDocTitle;
+  } catch {
+    // Non-fatal if stats fail transiently
+  }
+}
+
 async function loadOrders(silent = false) {
   if (!silent) loading.value = true;
   try {
@@ -348,6 +514,10 @@ async function loadOrders(silent = false) {
   }
 }
 
+async function loadAll(silent = false) {
+  await Promise.all([loadOrders(silent), loadStats()]);
+}
+
 function changeFilter(val) {
   statusFilter.value = val;
   loadOrders();
@@ -359,8 +529,8 @@ async function quickStatus(ord, nextStatus, remark = ord.admin_remark || "") {
       status: nextStatus,
       admin_remark: remark,
     });
-    showToast("状态已更新");
-    await loadOrders(true);
+    showToast("状态与备注已更新");
+    await loadAll(true);
   } catch (err) {
     showToast(extractErrorMessage(err, "更新失败"));
   }
@@ -389,12 +559,22 @@ async function desensitize(ord) {
   }
 }
 
+function handleKeydown(e) {
+  if (e.key === "Escape") {
+    zoomImg.value = "";
+    remarkModal.open = false;
+  }
+}
+
 onMounted(() => {
-  loadOrders();
-  pollTimer = setInterval(() => loadOrders(true), 20000);
+  window.addEventListener("keydown", handleKeydown);
+  loadAll();
+  pollTimer = setInterval(() => loadAll(true), 20000);
 });
 
 onUnmounted(() => {
+  window.removeEventListener("keydown", handleKeydown);
   if (pollTimer) clearInterval(pollTimer);
+  document.title = defaultDocTitle;
 });
 </script>
