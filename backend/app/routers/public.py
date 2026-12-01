@@ -216,8 +216,10 @@ async def create_order(
     )
 
     try:
+        # 扣减有限库存并累加商品已售出数量
         if product.stock != -1:
             product.stock -= quantity
+        product.sold_count = (product.sold_count or 0) + quantity
         db.add(order)
         db.commit()
         db.refresh(order)

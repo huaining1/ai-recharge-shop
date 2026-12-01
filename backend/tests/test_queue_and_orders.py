@@ -221,3 +221,68 @@ def test_track_order_with_12_char_trade_no_via_credential(client: TestClient):
         params={"order_no": created["order_no"], "credential": created["query_token"]},
     )
     assert resp_by_token.status_code == 200
+
+
+def test_product_initial_random_sold_count_and_order_updates(client: TestClient, admin_headers: dict):
+    """校验商品首次创建随机初始销量（50~100）以及下单/驳回/恢复对销量的联动更新。"""
+    demo_products = client.get("/api/products").json()
+    assert len(demo_products) >= 3
+    for item in demo_products:
+        assert 50 <= item["sold_count"] <= 100
+
+    # 未传入 sold_count 新建商品时，后端自动随机生成 50~100
+    create_resp = client.post(
+        "/api/admin/products",
+        headers=admin_headers,
+        json={
+            "name": "Midjourney 会员代充",
+            "category": "AI 绘图",
+            "price_cents": 8800,
+            "stock": -1,
+            "estimated_minutes": 5,
+            "form_fields": [
+                {"key": "account", "label": "Discord 邮箱", "type": "text", "required": True, "sensitive": False}
+            ],
+            "is_active": True,
+            "sort_order": 5,
+        },
+    )
+    assert create_resp.status_code == 201
+    created_prod = create_resp.json()
+    initial_sold = created_prod["sold_count"]
+    assert 50 <= initial_sold <= 100
+
+    # 下单购买 3 件，销量应增加 3
+    ord_resp = _submit_order(client, created_prod["id"], "SOLD_TEST_001", quantity=3)
+    assert ord_resp.status_code == 201
+    after_order = next(p for p in client.get("/api/products").json() if p["id"] == created_prod["id"])
+    assert after_order["sold_count"] == initial_sold + 3
+
+    # 驳回该订单，销量应回退到初始值
+    orders = client.get("/api/admin/orders?status_filter=active", headers=admin_headers).json()
+    target = next(o for o in orders if o["trade_no"] == "SOLD_TEST_001")
+    client.patch(
+        f"/api/admin/orders/{target['id']}/status",
+        headers=admin_headers,
+        json={"status": "rejected", "admin_remark": "无效单"},
+    )
+    after_reject = next(p for p in client.get("/api/products").json() if p["id"] == created_prod["id"])
+    assert after_reject["sold_count"] == initial_sold
+
+    # 从驳回恢复为排队中，销量应重新加回 3
+    client.patch(
+        f"/api/admin/orders/{target['id']}/status",
+        headers=admin_headers,
+        json={"status": "queued", "admin_remark": "重新入队"},
+    )
+    after_restore = next(p for p in client.get("/api/products").json() if p["id"] == created_prod["id"])
+    assert after_restore["sold_count"] == initial_sold + 3
+
+    # 管理员可手动修改商品销量
+    upd = client.put(
+        f"/api/admin/products/{created_prod['id']}",
+        headers=admin_headers,
+        json={"sold_count": 200},
+    )
+    assert upd.status_code == 200
+    assert upd.json()["sold_count"] == 200

@@ -1,8 +1,14 @@
 from datetime import datetime, timezone
+import random
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, Text, TypeDecorator
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
+
+
+def default_initial_sold_count() -> int:
+    """为首次创建的商品生成 50~100 之间的随机初始已售数量。"""
+    return random.randint(50, 100)
 
 
 def utc_now() -> datetime:
@@ -43,6 +49,7 @@ class Product(Base):
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     price_cents: Mapped[int] = mapped_column(Integer, nullable=False)
     stock: Mapped[int] = mapped_column(Integer, default=-1, nullable=False)
+    sold_count: Mapped[int] = mapped_column(Integer, default=default_initial_sold_count, nullable=False)
     estimated_minutes: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
     form_fields: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

@@ -22,7 +22,9 @@ def create_app(seed_demo: bool = True) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        Base.metadata.create_all(bind=database.get_engine())
+        engine = database.get_engine()
+        Base.metadata.create_all(bind=engine)
+        database.ensure_schema_migrations(engine)
         with database.SessionLocal() as db:
             if seed_demo:
                 seed_initial_data(db)

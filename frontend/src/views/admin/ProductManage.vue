@@ -49,6 +49,9 @@
             <span class="rounded bg-indigo-50 px-2 py-0.5 text-[11px] text-indigo-700">
               预估 {{ prod.estimated_minutes }} 分钟
             </span>
+            <span class="rounded bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700">
+              已售：{{ prod.sold_count ?? 0 }}
+            </span>
             <span class="rounded bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600">
               库存：{{ prod.stock === -1 ? "不限量" : prod.stock }}
             </span>
@@ -127,6 +130,16 @@
             <div>
               <label class="mb-1 block text-xs font-medium text-slate-600">库存（-1 表示不限量）</label>
               <input v-model.number="form.stock" type="number" min="-1" class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-medium text-slate-600">已售出数量（新建留空自动随机 50~100）</label>
+              <input
+                v-model="form.sold_count"
+                type="number"
+                min="0"
+                placeholder="留空则首次随机生成 50~100"
+                class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              />
             </div>
           </div>
 
@@ -250,6 +263,7 @@ const form = reactive({
   description: "",
   priceYuan: 100,
   stock: -1,
+  sold_count: null,
   estimated_minutes: 5,
   sort_order: 10,
   is_active: true,
@@ -276,6 +290,7 @@ function openCreate() {
     description: "",
     priceYuan: 100,
     stock: -1,
+    sold_count: null,
     estimated_minutes: 5,
     sort_order: 10,
     is_active: true,
@@ -296,6 +311,7 @@ function openEdit(prod) {
     description: prod.description,
     priceYuan: prod.price_yuan,
     stock: prod.stock,
+    sold_count: prod.sold_count ?? 0,
     estimated_minutes: prod.estimated_minutes,
     sort_order: prod.sort_order,
     is_active: prod.is_active,
@@ -314,6 +330,7 @@ function duplicateProduct(prod) {
     description: prod.description,
     priceYuan: prod.price_yuan,
     stock: prod.stock,
+    sold_count: null,
     estimated_minutes: prod.estimated_minutes,
     sort_order: prod.sort_order + 5,
     is_active: prod.is_active,
@@ -336,6 +353,9 @@ function addField() {
 
 async function saveProduct() {
   formError.value = "";
+  const rawSold = form.sold_count;
+  // 新建或复制商品时若留空已售数量，不传该字段，由后端自动随机生成 50~100
+  const hasSoldInput = rawSold !== null && rawSold !== "" && rawSold !== undefined;
   const payload = {
     name: form.name,
     category: form.category,
@@ -348,6 +368,9 @@ async function saveProduct() {
     is_active: form.is_active,
     form_fields: form.form_fields,
   };
+  if (hasSoldInput) {
+    payload.sold_count = Number(rawSold);
+  }
 
   try {
     if (editingId.value) {

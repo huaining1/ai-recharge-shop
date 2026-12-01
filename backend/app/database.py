@@ -1,6 +1,7 @@
 from collections.abc import Generator
 from pathlib import Path
-from sqlalchemy import create_engine, event
+import random
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import Settings, get_settings
@@ -56,3 +57,19 @@ def get_db() -> Generator[Session, None, None]:
         yield db
     finally:
         db.close()
+
+
+def ensure_schema_migrations(engine=None) -> None:
+    """为已存在的 SQLite 数据库执行轻量级增量字段迁移。"""
+    target_engine = engine or _engine
+    with target_engine.begin() as conn:
+        cols = {row[1] for row in conn.execute(text("PRAGMA table_info(products)")).fetchall()}
+        # 旧库若缺少 sold_count 字段，自动补列并为已有商品回填 50~100 随机初始销量
+        if cols and "sold_count" not in cols:
+            conn.execute(text("ALTER TABLE products ADD COLUMN sold_count INTEGER NOT NULL DEFAULT 0"))
+            product_ids = [row[0] for row in conn.execute(text("SELECT id FROM products")).fetchall()]
+            for pid in product_ids:
+                conn.execute(
+                    text("UPDATE products SET sold_count = :cnt WHERE id = :pid"),
+                    {"cnt": random.randint(50, 100), "pid": pid},
+                )

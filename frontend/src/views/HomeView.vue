@@ -212,9 +212,14 @@
                   <Clock class="h-3.5 w-3.5 text-slate-400" />
                   单笔约 {{ product.estimated_minutes }} 分钟
                 </span>
-                <span :class="product.stock === 0 ? 'font-medium text-rose-600' : 'text-slate-500'">
-                  {{ product.stock === -1 ? "库存充足" : product.stock === 0 ? "暂时售罄" : `剩余 ${product.stock} 件` }}
-                </span>
+                <div class="flex items-center gap-2">
+                  <span class="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-700">
+                    已售 {{ product.sold_count ?? 0 }}
+                  </span>
+                  <span :class="product.stock === 0 ? 'font-medium text-rose-600' : 'text-slate-500'">
+                    {{ product.stock === -1 ? "库存充足" : product.stock === 0 ? "暂时售罄" : `剩余 ${product.stock} 件` }}
+                  </span>
+                </div>
               </div>
 
               <div class="mt-3 flex items-center justify-between">

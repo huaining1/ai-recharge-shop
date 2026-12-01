@@ -34,7 +34,7 @@ class ProductBase(BaseModel):
 
 
 class ProductCreate(ProductBase):
-    pass
+    sold_count: int | None = Field(default=None, ge=0)
 
 
 class ProductUpdate(BaseModel):
@@ -44,6 +44,7 @@ class ProductUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     price_cents: int | None = Field(default=None, gt=0, le=100_000_000)
     stock: int | None = Field(default=None, ge=-1)
+    sold_count: int | None = Field(default=None, ge=0)
     estimated_minutes: int | None = Field(default=None, ge=1, le=1440)
     form_fields: list[FormFieldSchema] | None = None
     is_active: bool | None = None
@@ -58,6 +59,7 @@ class ProductOut(BaseModel):
     description: str
     price_cents: int
     stock: int
+    sold_count: int
     estimated_minutes: int
     form_fields: list[FormFieldSchema]
     is_active: bool

@@ -53,6 +53,9 @@
                 <span class="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-600">
                   {{ product.category }}
                 </span>
+                <span class="rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700">
+                  已售 {{ product.sold_count ?? 0 }} 件
+                </span>
                 <span
                   v-if="overview"
                   class="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600"

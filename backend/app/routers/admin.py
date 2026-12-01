@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.auth import create_admin_token, require_admin, require_admin_flexible, verify_admin_credentials
 from app.config import Settings, get_settings
 from app.database import get_db
-from app.models import Order, Product, ShopSetting, utc_now
+from app.models import Order, Product, ShopSetting, default_initial_sold_count, utc_now
 from app.schemas import (
     AdminLoginRequest,
     AdminLoginResponse,
@@ -205,17 +205,21 @@ def update_order_status(
     prev_status = order.status
     next_status = body.status
 
-    # Restore finite product stock if order transitions to rejected
+    # 订单驳回时回退有限库存与已售数量；若从驳回状态恢复则重新扣减库存并补回销量
     if prev_status != "rejected" and next_status == "rejected" and order.product_id is not None:
         product = db.get(Product, order.product_id)
-        if product is not None and product.stock >= 0:
-            product.stock += order.quantity
+        if product is not None:
+            if product.stock >= 0:
+                product.stock += order.quantity
+            product.sold_count = max(0, (product.sold_count or 0) - order.quantity)
     elif prev_status == "rejected" and next_status != "rejected" and order.product_id is not None:
         product = db.get(Product, order.product_id)
-        if product is not None and product.stock >= 0:
-            if product.stock < order.quantity:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="商品库存不足，无法恢复该订单")
-            product.stock -= order.quantity
+        if product is not None:
+            if product.stock >= 0:
+                if product.stock < order.quantity:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="商品库存不足，无法恢复该订单")
+                product.stock -= order.quantity
+            product.sold_count = (product.sold_count or 0) + order.quantity
 
     order.status = next_status
     order.admin_remark = body.admin_remark.strip()
@@ -280,6 +284,7 @@ def create_product(
         description=body.description.strip(),
         price_cents=body.price_cents,
         stock=body.stock,
+        sold_count=body.sold_count if body.sold_count is not None else default_initial_sold_count(),
         estimated_minutes=body.estimated_minutes,
         form_fields=[f.model_dump() for f in body.form_fields],
         is_active=body.is_active,
